@@ -222,9 +222,11 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
         return { value: snapshot }
       }
       case 'card': {
-        const id = String(body.id ?? '')
+        const id = body.id
         const { cards } = store.read()
-        if (!Object.hasOwn(cards, id)) return { error: 'No such card.', code: 'board/refused' }
+        if (typeof id !== 'string' || id === '' || id.trim() !== id || Object.hasOwn(Object.prototype, id) || !Object.hasOwn(cards, id)) {
+          return { error: 'No such card.', code: 'board/refused' }
+        }
         return { value: cards[id] }
       }
       case 'add':

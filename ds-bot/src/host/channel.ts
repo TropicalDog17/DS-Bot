@@ -6,7 +6,7 @@ import { handoffReply, questionReply, viewReply } from './parts.ts'
 import { threadCurrentOfPart } from './threads.ts'
 import { validateViewAnswer } from 'deep-view/core'
 import { COLORS, EXTRA_COLORS, ROUTE } from './constants.ts'
-import { phoneCard, phoneState } from '../board/phone.ts'
+import { phoneCard, phoneState, phoneWrite } from '../board/phone.ts'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const STAGED_MS = 30 * 60_000
@@ -516,6 +516,7 @@ export function install(rt) {
           if (boardEndpoint === undefined) return fail('The board plugin is off', 'board/off')
           const result = await boardEndpoint(action, body.payload)
           if (!phone || result.ok !== true) return result
+          if (action !== 'state' && action !== 'card') return ok(phoneWrite(result.value, String(body.payload?.id ?? '')))
           const value = action === 'card' ? phoneCard(result.value) : phoneState(result.value)
           return value === undefined ? fail('The board response is too large for the phone link.', 'board/refused') : ok(value)
         }
