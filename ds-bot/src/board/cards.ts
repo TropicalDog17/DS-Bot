@@ -263,9 +263,12 @@ export function createBoard({ roster, now = Date.now }) {
       ? [{ kind: 'close', payload: { botId: card.assignee, cardId: card.id, ...(stop === undefined ? {} : { stop: `${stop} Stop the work on it now and end your turn.` }) } }]
       : []
   }
-  const reportOf = (card, what, self?, sessionId?, { quiet = false } = {}) => {
+  const reportOf = (card, what, self?, sessionId?, { quiet = false, files = [] }: any = {}) => {
     if (card.openedBy === USER || roster.bot(card.openedBy) === undefined) return []
     const link = card.links?.at(-1)?.url
+    const imOrigin = !quiet && typeof card.imOrigin === 'string' && card.imOrigin !== '' ? card.imOrigin : undefined
+    if (imOrigin !== undefined) delete card.imOrigin
+    const presented = !quiet && Array.isArray(files) && files.length > 0 ? `Files presented on the card: ${files.join(', ')}` : undefined
     return [{
       kind: 'report',
       ...(self === card.openedBy ? { onlyFrom: { botId: self, sessionId } } : {}),
@@ -274,8 +277,10 @@ export function createBoard({ roster, now = Date.now }) {
         cardId: card.id,
         ...(card.roomId === undefined ? {} : { roomId: card.roomId }),
         ...(quiet ? { quiet: true } : {}),
+        ...(imOrigin === undefined ? {} : { imOrigin }),
         text: [
           `Card ${label(card)} "${card.title}" ${what}${link === undefined ? '' : ` (${link})`}`,
+          ...(presented === undefined ? [] : [presented]),
           quiet
             ? 'The user did this on the board, so there is nothing to tell them. Do not go on with the card, and do not open it again.'
             : 'Tell the user here in a line or two how it ended, with the card id; the whole work stays on the card.',
@@ -285,7 +290,7 @@ export function createBoard({ roster, now = Date.now }) {
   }
 
   const botActions = {
-    open(cards, self, roomId, args) {
+    open(cards, self, roomId, args, { imOrigin }: any = {}) {
       const title = oneLine(args.title, TITLE_MAX)
       if (title === '') return { error: 'A card needs a one-line title.' }
       let assignee = self
@@ -313,6 +318,7 @@ export function createBoard({ roster, now = Date.now }) {
         progress: oneLine(args.progress, PROGRESS_MAX), links: [], notes: [],
         createdAt: at, updatedAt: at, ...(roomId !== undefined && roster.group(roomId) !== undefined ? { roomId } : {}),
         ...(brief === '' ? {} : { brief }),
+        ...(typeof imOrigin === 'string' && imOrigin !== '' ? { imOrigin } : {}),
       }
       apply(card, ticket.fields)
       logStep(card, self)
@@ -411,7 +417,7 @@ export function createBoard({ roster, now = Date.now }) {
       card.unread = true
       return withPush('ask', outcome(card, `Asked on ${label(card)}: ${options.join(' / ')}. The user's pick reaches you as a note on the card.`))
     },
-    note(cards, self, _roomId, args) {
+    note(cards, self, roomId, args, { imOrigin }: any = {}) {
       const card = pick(cards, args.id, self)
       if (card === undefined) return { error: 'Name the card with its id or ticket key.' }
       if (!isOpen(card)) return { error: `${label(card)} is already finished.` }
@@ -423,6 +429,13 @@ export function createBoard({ roster, now = Date.now }) {
       if (error !== undefined) return { error }
       say(card, self, said)
       const bot = card.assignee === USER ? undefined : roster.bot(card.assignee)
+      if (bot !== undefined && self !== USER) {
+        card.replyToBot = {
+          botId: self,
+          ...(roomId !== undefined && roster.group(roomId) !== undefined ? { roomId } : {}),
+          ...(typeof imOrigin === 'string' && imOrigin !== '' ? { imOrigin } : {}),
+        }
+      }
       const effects = bot === undefined ? [] : [{
         kind: 'deliver',
         payload: { botId: bot.id, cardId: card.id, ...(card.roomId === undefined ? {} : { roomId: card.roomId }),
@@ -430,7 +443,7 @@ export function createBoard({ roster, now = Date.now }) {
       }]
       return outcome(card, bot === undefined ? `Noted on ${label(card)}; the user holds it.` : `Passed on to ${bot.name} on ${label(card)}.`, effects)
     },
-    complete(cards, self, _roomId, args, { sessionId, unmerged = [] }: any = {}) {
+    complete(cards, self, _roomId, args, { sessionId, unmerged = [], files = [] }: any = {}) {
       const card = pick(cards, args.id, self)
       if (card === undefined) return { error: 'No open card of yours. Name one with its id or ticket key.' }
       if (!isOpen(card)) return { error: `${label(card)} is already finished.` }
@@ -459,6 +472,7 @@ export function createBoard({ roster, now = Date.now }) {
       card.result = result
       card.completedBy = self
       delete card.doneAt
+      delete card.replyToBot
       if (unmerged.length > 0) {
         card.waitsMerge = true
         card.need = mergeNeed(unmerged)
@@ -467,13 +481,13 @@ export function createBoard({ roster, now = Date.now }) {
         card.toldOpener = true
         const waitsFor = `${unmerged.map(prName).join(', ')} ${unmerged.length === 1 ? 'is' : 'are'} merged`
         return withPush('complete', outcome(card, `${label(card)} waits in Review until ${waitsFor}; after that the user moves it to Done. Your work on it is done: stop here.`,
-          reportOf(card, `is finished (${nameOf(self)}) and waits in Review until ${waitsFor}: ${result}`, self, sessionId)))
+          reportOf(card, `is finished (${nameOf(self)}) and waits in Review until ${waitsFor}: ${result}`, self, sessionId, { files })))
       }
       delete card.waitsMerge
       card.need = ACCEPT_NEED
       logStep(card, self)
       touch(card)
-      return withPush('complete', outcome(card, `Finished ${label(card)}: "${result}". It waits in Review for the user to accept it; only the user moves it to Done.`, [...closeOf(card), ...reportOf(card, `is finished (${nameOf(self)}) and waits in Review for the user to accept it: ${result}`, self, sessionId)]))
+      return withPush('complete', outcome(card, `Finished ${label(card)}: "${result}". It waits in Review for the user to accept it; only the user moves it to Done.`, [...closeOf(card), ...reportOf(card, `is finished (${nameOf(self)}) and waits in Review for the user to accept it: ${result}`, self, sessionId, { files })]))
     },
     cancel(cards, self, _roomId, args, { sessionId }: any = {}) {
       const card = pick(cards, args.id, self)
@@ -481,6 +495,7 @@ export function createBoard({ roster, now = Date.now }) {
       if (!isOpen(card)) return { error: `${label(card)} is already finished.` }
       if (!mayCancel(card, self)) return { error: `${label(card)} belongs to ${nameOf(card.assignee)}; only its assignee, the Bot that opened it or a Main Bot cancels it.` }
       card.status = 'cancelled'
+      delete card.replyToBot
       const why = oneLine(args.reason, REASON_MAX)
       if (why !== '') card.reason = why
       dropNeed(card)
@@ -614,18 +629,39 @@ export function createBoard({ roster, now = Date.now }) {
     },
   }
 
-  const mirror = (cards, { botId, roomId, cardId, text, since, heard, trace, hasThread = (() => false) as any }: any = {}) => {
+  const mirror = (cards, { botId, roomId, cardId, text, since, heard, trace, files = [], hasThread = (() => false) as any }: any = {}) => {
     const said = replyText(text, REPLY_MAX)
     if (said === '') return { error: 'Nothing to copy.' }
     const read = new Set(Array.isArray(heard) ? heard : [])
     const heardNote = card => card.awaiting?.requests?.some(requestId => read.has(requestId))
+    const presented = Array.isArray(files) && files.length > 0 ? `Files presented on the card: ${files.join(', ')}` : undefined
+    const replyReportOf = (card) => {
+      const target = card.replyToBot
+      if (target === undefined || target.botId === botId || roster.bot(target.botId) === undefined) return []
+      delete card.replyToBot
+      return [{
+        kind: 'report',
+        payload: {
+          botId: target.botId,
+          cardId: card.id,
+          ...(target.roomId === undefined ? {} : { roomId: target.roomId }),
+          ...(typeof target.imOrigin === 'string' && target.imOrigin !== '' ? { imOrigin: target.imOrigin } : {}),
+          text: [
+            `Card ${label(card)} "${card.title}" has a reply from ${nameOf(botId)}:`,
+            said,
+            ...(presented === undefined ? [] : [presented]),
+            'Tell the user here in a line or two if it answers what they asked; the whole work stays on the card.',
+          ].join('\n'),
+        },
+      }]
+    }
     if (typeof cardId === 'string') {
       const card = own(cards, cardId)
       if (card === undefined || card.assignee !== botId) return { error: 'No card waits for this answer.' }
       if (card.awaiting?.cardId === cardId && heardNote(card)) delete card.awaiting
       say(card, botId, said, trace === undefined ? {} : { trace })
       card.unread = true
-      return outcome(card)
+      return outcome(card, undefined, replyReportOf(card))
     }
     const there = list(cards).filter(card => card.awaiting?.botId === botId && card.awaiting.roomId === roomId && card.awaiting.cardId === undefined)
     let answered = there.filter(heardNote)
@@ -637,12 +673,14 @@ export function createBoard({ roster, now = Date.now }) {
         .slice(0, 1)
     }
     if (answered.length === 0) return { error: 'No card waits for this answer.' }
+    const effects = []
     for (const card of answered) {
       delete card.awaiting
       say(card, botId, said, trace === undefined ? {} : { trace })
       card.unread = true
+      effects.push(...replyReportOf(card))
     }
-    return outcome(answered[0])
+    return outcome(answered[0], undefined, effects)
   }
 
   const panes = (cards, id, ids) => {

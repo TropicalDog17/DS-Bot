@@ -255,6 +255,7 @@ export interface NoticeInput {
   resumed?: boolean
   work?: string
   exchangeId?: string
+  imOrigin?: string
 }
 
 export interface UserPromptInput {

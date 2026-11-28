@@ -125,3 +125,17 @@ test('a Bot whose greeting is still held gets no notice before its model pick', 
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(sent.length, 0)
 })
+
+test('update_bot ignores empty strings for name, role, instructions, and color', async (t) => {
+  const team = JSON.parse(JSON.stringify(TEAM))
+  team.bots.m1.instructions = 'Keep these rules.'
+  team.bots.m1.color = 'blue'
+  const { tool, state, stop } = start(team)
+  t.after(stop)
+  assert.equal(await tool('update_bot', { bot: 'Chief', name: '', role: '', instructions: '   ', color: '', model: 'deepseek/v4' }, 'm1'), 'Updated Chief.')
+  const chief = state().bots.m1
+  assert.equal(chief.name, 'Chief')
+  assert.equal(chief.role, 'Chief of Staff')
+  assert.equal(chief.instructions, 'Keep these rules.')
+  assert.equal(chief.color, 'blue')
+})

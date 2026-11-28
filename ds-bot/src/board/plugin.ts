@@ -62,6 +62,24 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
   const cardOfSession = sessionId => identity.ownerOfSession(sessionId)?.cardId
   const delivering = new Map()
   const paneCalls = new Map<string, Map<string, string>>()
+  const presentedFiles = new Map<string, string[]>()
+  const notePresented = (sessionId, event) => {
+    if (event?.type !== 'deliverables/presented') return
+    const cid = cardOfSession(sessionId)
+    if (cid === undefined) return
+    const paths = (Array.isArray(event.data?.files) ? event.data.files : [])
+      .map(file => (typeof file?.path === 'string' ? file.path.trim() : ''))
+      .filter(Boolean)
+    if (paths.length === 0) return
+    const next = [...new Set([...(presentedFiles.get(cid) ?? []), ...paths])].slice(-10)
+    presentedFiles.set(cid, next)
+  }
+  const takePresented = (cid) => {
+    if (typeof cid !== 'string' || cid === '') return []
+    const files = presentedFiles.get(cid) ?? []
+    presentedFiles.delete(cid)
+    return files
+  }
 
   const unmergedOf = async (urls) => {
     const states = await Promise.all(urls.map(url => prs.state(url).catch(() => undefined)))
@@ -100,7 +118,9 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       const named = typeof args.id === 'string' && args.id.trim() !== ''
       const call = owner.cardId !== undefined && !named && args.action !== 'open' ? { ...args, id: owner.cardId } : args
       const unmerged = call.action === 'complete' ? await unmergedOf(board.prsFor(store.read().cards, call, owner.botId)) : []
-      const result = await store.change(data => board.bot(data.cards, call.action, owner.botId, owner.roomId, call, { sessionId, unmerged }))
+      const imOrigin = (call.action === 'open' || call.action === 'note') ? await notes.carryOrigin?.(sessionId) : undefined
+      const files = call.action === 'complete' ? takePresented(typeof call.id === 'string' && call.id.trim() !== '' ? call.id.trim() : owner.cardId) : []
+      const result = await store.change(data => board.bot(data.cards, call.action, owner.botId, owner.roomId, call, { sessionId, unmerged, imOrigin, files }))
       if (result.error !== undefined) return result.error
       const after = await run(result.card, result.effects)
       return [result.said, after?.said, board.line(result.card, owner.botId)].filter(Boolean).join('\n')
@@ -355,17 +375,24 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       const cardId = cardOfSession(reply.sessionId)
       if (reply.cardId !== undefined && cardId !== reply.cardId) return
       const trace = live.kept({ ...reply, cardId }, level())
-      const copy = () => store.change(data => board.mirror(data.cards, {
-        ...reply, cardId,
-        hasThread: id => notes.hasCardThread?.({ botId: reply.botId, cardId: id }),
-        ...(trace === undefined ? {} : { trace }),
-      }))
+      const files = takePresented(cardId)
+      const copy = async () => {
+        const result = await store.change(data => board.mirror(data.cards, {
+          ...reply, cardId, files,
+          hasThread: id => notes.hasCardThread?.({ botId: reply.botId, cardId: id }),
+          ...(trace === undefined ? {} : { trace }),
+        }))
+        if (result?.error === undefined && Array.isArray(result?.effects) && result.effects.length > 0) {
+          await run(result.card, result.effects)
+        }
+      }
       const pending = delivering.get(reply.botId)
       void (pending === undefined ? copy() : Promise.allSettled(pending).then(copy))
         .catch(error => ctx.logger?.warn?.('ds-bot-board: copying an answer failed: %s', error))
     }),
     ctx.on?.('session/event', (session, event) => {
       live.onEvent(session?.id, event)
+      notePresented(session?.id, event)
       void notePanes(session?.id, event).catch(error => warn('ds-bot-board: noting a herdr pane failed: %s', error))
     }),
     ctx.on?.('agent/assistant-stream', ({ agent, frame }: any = {}) => live.onFrame(agent?.id, frame)),

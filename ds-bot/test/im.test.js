@@ -1938,3 +1938,25 @@ test('no Main Bot, no push', async (t) => {
   await add(s)
   assert.equal(await s.rt.imPush({ text: 'x' }), 0)
 })
+
+test('a plain DM to the Main Bot after a board push carries that push as context once', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  assert.equal(await s.rt.imPush({ text: 'Writer · c_76: done "Review PR #76": migration may lock table', cardId: 'c_76', botId: 'b' }), 1)
+  await s.flush()
+
+  const before = s.prompts.length
+  await dm(s, 'u1', 'what about locking the table?')
+  assert.equal(s.prompts.length, before + 1)
+  const firstText = s.prompts.at(-1).content[0].text
+  assert.match(firstText, /Recent board notifications shown to the user in this chat/)
+  assert.match(firstText, /Review PR #76/)
+  assert.match(firstText, /what about locking the table\?/)
+
+  await dm(s, 'u1', 'next question')
+  assert.equal(s.prompts.at(-1).content[0].text, 'next question')
+})

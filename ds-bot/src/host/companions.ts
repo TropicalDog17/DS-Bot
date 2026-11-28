@@ -168,7 +168,7 @@ export function notesService(rt) {
     // ended, to the Bot where it opened it: the group when it is still a member there,
     // else its own chat. It reads as DS Bot's note, not as the user's message. quiet: the
     // user ended the card themself, so the note does not ask the Bot to tell them.
-    async cardEnded({ botId, cardId, roomId, text, quiet = false }: Record<string, any> = {}) {
+    async cardEnded({ botId, cardId, roomId, text, quiet = false, imOrigin }: Record<string, any> = {}) {
       await rt.load()
       const bot = typeof botId === 'string' ? rt.botOf(botId) : undefined
       if (bot === undefined) return { error: 'No such Bot.' }
@@ -176,12 +176,19 @@ export function notesService(rt) {
       if (body === '') return { error: 'Write a note first.' }
       const card = typeof cardId === 'string' ? cardId : 'a card'
       const target = reach(bot, { roomId, room: roomOf(roomId) })
+      const origin = typeof imOrigin === 'string' && imOrigin !== '' ? { imOrigin } : {}
       if (target.where === 'group') {
-        await rt.dispatch.sendNotice({ toId: bot.id, sessionId: target.sessionId, role: 'room', roomId, note: `card ${card} ended`, text: body })
+        await rt.dispatch.sendNotice({ toId: bot.id, sessionId: target.sessionId, role: 'room', roomId, note: `card ${card} ended`, text: body, ...origin })
         return { where: 'group' }
       }
-      await rt.dispatch.sendNotice({ toId: bot.id, role: quiet ? 'wake' : 'card', note: `Card ${card} ended in its own conversation`, text: body })
+      await rt.dispatch.sendNotice({ toId: bot.id, role: quiet ? 'wake' : 'card', note: `Card ${card} ended in its own conversation`, text: body, ...origin })
       return { where: 'chat' }
+    },
+    async carryOrigin(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      const token = rt.replyOrigin?.carry?.(sessionId)
+      if (token !== undefined) await rt.save().catch(() => {})
+      return token
     },
     // { botId, cardId, stop? } -> { closed: true | 'later' | false }. 'later': the thread's
     // turn still runs and it closes when that turn ends. `stop` is why the card ended when

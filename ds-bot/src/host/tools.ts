@@ -397,7 +397,12 @@ export function install(rt) {
       if (bot === undefined) return `No Bot named ${args.bot}.`
       if (bot.id !== caller.id && !rt.isMain(self)) return 'Only a Main Bot can change another Bot. Leave out bot to change yourself, or ask a Main Bot with message_bot.'
       try {
-        const { name: newName, role, instructions, color, model, effort, section } = args
+        const nonBlank = value => (typeof value === 'string' && value.trim() === '' ? undefined : value)
+        const newName = nonBlank(args.name)
+        const role = nonBlank(args.role)
+        const instructions = nonBlank(args.instructions)
+        const color = nonBlank(args.color)
+        const { model, effort, section } = args
         let image
         if (args.avatar !== undefined) {
           const input = typeof args.avatar === 'string' ? args.avatar.trim() : args.avatar

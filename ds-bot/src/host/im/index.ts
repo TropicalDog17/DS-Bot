@@ -423,6 +423,32 @@ export function install(rt) {
     }
     scheduleWrite(id)
   }
+  const RECENT_PUSH_MAX = 8
+  const RECENT_PUSH_TTL_MS = 30 * 60 * 1000
+  const recentPushes = new Map<string, { cardId?: string; text: string; at: number }[]>()
+  const noteRecentPush = (connId, chatKey, body, cardId?) => {
+    const key = `${connId}:${chatKey}`
+    const cutoff = Date.now() - RECENT_PUSH_TTL_MS
+    const list = (recentPushes.get(key) ?? []).filter(entry => entry.at > cutoff)
+    list.push({ ...(cardId === undefined ? {} : { cardId }), text: body, at: Date.now() })
+    recentPushes.set(key, list.slice(-RECENT_PUSH_MAX))
+  }
+  const forgetRecentPush = (connId, chatKey, cardId) => {
+    const key = `${connId}:${chatKey}`
+    const list = recentPushes.get(key)
+    if (list === undefined) return
+    const kept = list.filter(entry => entry.cardId !== cardId)
+    if (kept.length === 0) recentPushes.delete(key)
+    else recentPushes.set(key, kept)
+  }
+  const takeRecentPushes = (connId, chatKey) => {
+    const key = `${connId}:${chatKey}`
+    const list = recentPushes.get(key)
+    recentPushes.delete(key)
+    if (list === undefined || list.length === 0) return []
+    const cutoff = Date.now() - RECENT_PUSH_TTL_MS
+    return list.filter(entry => entry.at > cutoff).map(entry => entry.text)
+  }
   const imPush = async ({ text: body, cardId, botId }) => {
     const main = rt.state.mainBotIds?.[0]
     if (main === undefined || rt.botOf(main) === undefined) return 0
@@ -432,6 +458,7 @@ export function install(rt) {
       for (const { chatKey, chat, target } of targetsOf(conn)) {
         if (chat.kind !== 'direct' || target?.botId !== main) continue
         sent += 1
+        noteRecentPush(conn.id, chatKey, body, cardId)
         const after = cardId === undefined ? undefined : (done) => { void rememberPush(conn.id, done?.messageId, { cardId, ...(botId === undefined ? {} : { botId }) }) }
         sendTo(conn, chatKey, { key: chatKey, kind: chat.kind, title: chat.title }, body, undefined, after)
       }
@@ -442,6 +469,7 @@ export function install(rt) {
     if (msg.replyTo === undefined || msg.replyTo === null || typeof msg.text !== 'string' || msg.text === '') return false
     const pushed = (await runtimeOf(conn.id)).data.pushed[String(msg.replyTo)]
     if (pushed === undefined) return false
+    forgetRecentPush(conn.id, msg.chat.key, pushed.cardId)
     const requestId = `im:${conn.platform}:${randomUUID()}`
     origin.rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
     const result = await rt.cardNote?.({ cardId: pushed.cardId, text: msg.text, requestId })
@@ -622,7 +650,17 @@ export function install(rt) {
       ? rt.chatOf(target.botId)
       : rt.sessionOfRoom(rt.roomOf(target.roomId))
     const content = []
-    if (body !== '') content.push({ type: 'text', text: aboutCard === false ? body : `[A reply to your message about card ${aboutCard.cardId}] ${body}` })
+    if (body !== '') {
+      const pushedContext = aboutCard === false && target.botId !== undefined && target.botId === rt.state.mainBotIds?.[0]
+        ? takeRecentPushes(conn.id, msg.chat.key)
+        : []
+      const textBody = aboutCard !== false
+        ? `[A reply to your message about card ${aboutCard.cardId}] ${body}`
+        : pushedContext.length > 0
+          ? `[Recent board notifications shown to the user in this chat]\n${pushedContext.map(line => `- ${line}`).join('\n')}\n\n${body}`
+          : body
+      content.push({ type: 'text', text: textBody })
+    }
     for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
     const env = await envFor(conn)
     for (const file of msg.files ?? []) {

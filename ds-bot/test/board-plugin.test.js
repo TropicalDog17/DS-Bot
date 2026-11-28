@@ -1737,3 +1737,26 @@ test('the board tool says assignee also works on update', async (t) => {
   const tool = h.registered.tools.find(entry => entry.name === 'board')
   assert.match(tool.parameters.properties.assignee.description, /update/)
 })
+
+test('a follow-up note from a Bot on a Review card wakes that Bot when the assignee replies, including presented files', async (t) => {
+  const h = host(t)
+  const id = (await h.tool({ action: 'open', title: 'Draft invoice', assignee: 'Writer', brief: 'Create draft.' }, 'a')).match(/c_[0-9a-f]{8}/)[0]
+  const thread = `ct-${id}`
+  h.emit('session/event', { id: thread }, { type: 'deliverables/presented', data: { files: [{ path: '/tmp/draft-1.png' }] } })
+  await h.tool({ action: 'complete', id, result: 'Draft created' }, thread)
+  assert.equal(h.team.delivered.length, 1)
+  assert.match(h.team.delivered[0].text, /\/tmp\/draft-1\.png/)
+
+  await h.tool({ action: 'note', id, text: 'Redo on Mat Bao and send PNG' }, 'a')
+  const card = h.cards().find(entry => entry.id === id)
+  assert.equal(card.replyToBot?.botId, 'a')
+  const reqId = card.awaiting?.requests?.at(-1)
+  h.emit('session/event', { id: thread }, { type: 'deliverables/presented', data: { files: [{ path: '/tmp/matbao.png' }] } })
+  h.team.reply({ botId: 'b', sessionId: thread, text: 'Done on Mat Bao', since: Date.now(), heard: reqId ? [reqId] : [] })
+  await delay(20)
+  assert.equal(h.team.delivered.length, 2)
+  assert.equal(h.team.delivered[1].toId, 'a')
+  assert.match(h.team.delivered[1].text, /Done on Mat Bao/)
+  assert.match(h.team.delivered[1].text, /\/tmp\/matbao\.png/)
+  assert.equal(h.cards().find(entry => entry.id === id).replyToBot, undefined)
+})
