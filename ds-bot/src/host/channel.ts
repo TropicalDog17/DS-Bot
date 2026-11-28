@@ -6,10 +6,11 @@ import { handoffReply, questionReply, viewReply } from './parts.ts'
 import { threadCurrentOfPart } from './threads.ts'
 import { validateViewAnswer } from 'deep-view/core'
 import { COLORS, EXTRA_COLORS, ROUTE } from './constants.ts'
+import { phoneCard, phoneState } from '../board/phone.ts'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const STAGED_MS = 30 * 60_000
-const BOARD_ACTIONS = new Set(['state', 'seen', 'note', 'move', 'cancel'])
+const BOARD_ACTIONS = new Set(['state', 'card', 'seen', 'note', 'move', 'cancel'])
 
 const LANGUAGES = {
   zh: 'Chinese (简体中文)',
@@ -220,7 +221,7 @@ export function install(rt) {
     return rt.save()
   }
 
-  const handle = async (endpoint, payload, signal) => {
+  const handle = async (endpoint, payload, signal, { phone = false } = {}) => {
     try {
       const body = payload ?? {}
       await rt.refresh()
@@ -513,7 +514,10 @@ export function install(rt) {
           const action = body.endpoint
           if (!BOARD_ACTIONS.has(action)) return fail('This board action is not available here', 'board/refused')
           if (boardEndpoint === undefined) return fail('The board plugin is off', 'board/off')
-          return await boardEndpoint(action, body.payload)
+          const result = await boardEndpoint(action, body.payload)
+          if (!phone || result.ok !== true) return result
+          const value = action === 'card' ? phoneCard(result.value) : phoneState(result.value)
+          return value === undefined ? fail('The board response is too large for the phone link.', 'board/refused') : ok(value)
         }
         case 'capability-save':
         case 'capability-delete':
@@ -771,7 +775,7 @@ export function install(rt) {
   }
 
   rt.channelCall = handle
-  rt.phoneServe(handle)
+  rt.phoneServe((endpoint, payload, signal) => handle(endpoint, payload, signal, { phone: true }))
 
   async function answerQuestion(sessionRef, questionId, answer, requestId) {
     const sessionId = rt.dispatch.resolveOwnThread(sessionRef) ?? sessionRef
