@@ -29,8 +29,9 @@ npx expo run:android --device <emulator>                    # native build when 
 ### Android sideload APK
 
 Use Bash, Node 22+, JDK 17 and the Android SDK with Platform 36, Build Tools
-37.0.0 and the NDK required by Expo. Set `JAVA_HOME` and `ANDROID_HOME` to those
-installations and make sure `unzip` is on your PATH. From the repository root:
+37.0.0 and the NDK required by Expo. Set `ANDROID_HOME` to that SDK and either
+`JAVA_HOME` to the JDK or a JDK 17 `java` on your PATH, and make sure `unzip` is
+on your PATH. From the repository root:
 
 ```sh
 npm ci --prefix link
@@ -42,12 +43,26 @@ npm run android:apk
 The command builds a release APK for arm64-v8a phones and prints its path, byte
 size, SHA-256, versionName and ABI. The verified APK is saved as
 `mobile/dist/DS-Bot-<version>-release-arm64.apk`. The build uses a temporary
-directory under `${TMPDIR:-/tmp}` and removes it when the command exits. Gradle
-keeps its normal cache. Allow about five minutes and 4 GB of temporary space
-with a warm cache, plus time and space for SDK and Gradle downloads on the first run.
+directory under `${TMPDIR:-/tmp}` and removes it when the command exits; Gradle
+keeps its normal cache. With a warm cache a build took 4 to 7 minutes here; the
+temporary directory held about 0.6 GB while Gradle ran, and the build left
+about 1.5 GB more on disk, mostly in `~/.gradle`. The first run also downloads
+the SDK and Gradle pieces that Expo and React Native need.
 
-Without signing variables the release uses the Android debug keystore. To sign
-with an upload key, export the following variables before running the build:
+Set `DSBOT_ANDROID_ABI=x86_64` to build the other supported ABI, which is for
+running the app on an x86_64 emulator; do not ship it to phones:
+
+```sh
+DSBOT_ANDROID_ABI=x86_64 npm run android:apk
+```
+
+That writes `mobile/dist/DS-Bot-<version>-release-x86_64.apk`. A release build
+keeps the native libraries of the ABI it asked for and leaves out x86 and
+x86_64 unless `x86_64` was asked for.
+
+Without signing variables the release is signed with the Android debug keystore
+(the V1, V2 and V3 signatures are all enabled). To sign with an upload key,
+export the following variables before running the build:
 
 | Variable | Value |
 | --- | --- |
@@ -56,16 +71,21 @@ with an upload key, export the following variables before running the build:
 | `DSBOT_ANDROID_KEY_ALIAS` | Key alias |
 | `DSBOT_ANDROID_KEY_PASSWORD` | Optional key password, defaults to the keystore password |
 
+The build stops if only part of the upload-key set is present, rather than
+falling back to the debug key.
+
 From `mobile/`, check a built APK again or check a different APK by passing its path:
 
 ```sh
 ./scripts/android-apk.sh --check dist/DS-Bot-<version>-release-arm64.apk
+DSBOT_ANDROID_ABI=x86_64 ./scripts/android-apk.sh --check dist/DS-Bot-<version>-release-x86_64.apk
 ```
 
 Replace `<version>` with the version from the build output. The check requires
-the React Native bundle, arm64-v8a native libraries, a non-debuggable manifest,
-a valid APK signature and 16 KiB alignment for uncompressed native libraries.
-It exits with an error if any check fails. GitHub releases use the separate
+the React Native bundle, the native libraries of the ABI it expects (arm64-v8a
+unless `DSBOT_ANDROID_ABI` is `x86_64`), a non-debuggable manifest, a valid APK
+signature and 16 KiB alignment for uncompressed native libraries. It exits with
+an error if any check fails. GitHub releases use the separate
 `app-android` job in `.github/workflows/release.yml`.
 
 ### iOS

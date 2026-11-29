@@ -20,6 +20,14 @@ if [[ $# == 2 && $1 == --check ]]; then
 fi
 [[ $# == 0 ]] || fail 'usage: android-apk.sh [--check <apk>]'
 
+abi="${DSBOT_ANDROID_ABI:-arm64-v8a}"
+case "$abi" in
+  arm64-v8a) arch=arm64 ;;
+  x86_64) arch=x86_64 ;;
+  *) fail "DSBOT_ANDROID_ABI must be arm64-v8a or x86_64, not $abi" ;;
+esac
+export DSBOT_ANDROID_ABI="$abi"
+
 export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 [[ -d "$ANDROID_HOME" ]] || fail 'set ANDROID_HOME to the Android SDK directory'
 export ANDROID_HOME="$(cd -- "$ANDROID_HOME" && pwd)"
@@ -59,15 +67,15 @@ cp -pR "$repo/ds-bot/src"/{client,shared} "$stage/ds-bot/src/"
 if ! (cd -- "$stage/mobile" && EXPO_NO_DOTENV=1 ./node_modules/.bin/expo prebuild --platform android --no-install); then
   fail 'Expo prebuild failed'
 fi
-if ! (cd -- "$stage/mobile/android" && ./gradlew assembleRelease --no-daemon --console=plain -PreactNativeArchitectures=arm64-v8a); then
+if ! (cd -- "$stage/mobile/android" && ./gradlew assembleRelease --no-daemon --console=plain -PreactNativeArchitectures="$abi"); then
   fail 'Gradle assembleRelease failed'
 fi
 
 apk="$stage/mobile/android/app/build/outputs/apk/release/app-release.apk"
-metadata="$(node "$check" "$apk")"
+metadata="$(DSBOT_ANDROID_ABI="$abi" node "$check" "$apk")"
 version="$(node -p 'require(process.argv[1]).version' "$stage/ds-bot/package.json")"
 mkdir -p "$mobile/dist"
-output="$mobile/dist/DS-Bot-$version-release-arm64.apk"
+output="$mobile/dist/DS-Bot-$version-release-$arch.apk"
 pending="$(mktemp "$mobile/dist/.android-apk.XXXXXX")"
 cp -p "$apk" "$pending"
 mv -f -- "$pending" "$output"

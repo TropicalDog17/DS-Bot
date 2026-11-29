@@ -4,9 +4,12 @@ import { createReadStream, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const abi = 'arm64-v8a'
+const abis = ['arm64-v8a', 'x86_64']
 
-export function checkApk({ entries, badging, signing, alignment }) {
+export function checkApk({ entries, badging, signing, alignment, abi = abis[0] }) {
+  if (!abis.includes(abi)) {
+    throw new Error(`unsupported ABI ${abi}, expected one of ${abis.join(', ')}`)
+  }
   const files = entries.split(/\r?\n/)
   if (!files.includes('assets/index.android.bundle')) {
     throw new Error('missing assets/index.android.bundle')
@@ -55,23 +58,25 @@ function androidBuildTools() {
 
 async function inspectApk(apk) {
   const size = statSync(apk).size
+  const abi = process.env.DSBOT_ANDROID_ABI || abis[0]
   const tools = androidBuildTools()
   const run = (command, args) => spawnSync(command, [...args, apk], { encoding: 'utf8' })
   const listing = run('unzip', ['-Z1'])
   assertCommand(listing, 'unzip -Z1')
   const badging = run(join(tools, 'aapt2'), ['dump', 'badging'])
   assertCommand(badging, 'aapt2 dump badging')
-  const { versionName, abi } = checkApk({
+  const { versionName, abi: checkedAbi } = checkApk({
     entries: listing.stdout,
     badging: badging.stdout,
     signing: run(join(tools, 'apksigner'), ['verify']),
     alignment: run(join(tools, 'zipalign'), ['-c', '-P', '16', '4']),
+    abi,
   })
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(apk)) {
     hash.update(chunk)
   }
-  console.log(`Size: ${size} bytes\nSHA-256: ${hash.digest('hex')}\nversionName: ${versionName}\nABI: ${abi}`)
+  console.log(`Size: ${size} bytes\nSHA-256: ${hash.digest('hex')}\nversionName: ${versionName}\nABI: ${checkedAbi}`)
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

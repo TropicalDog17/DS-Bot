@@ -13,6 +13,23 @@ test('accepts a signed, aligned arm64 release APK', () => {
   assert.deepEqual(checkApk(release), { versionName: '0.3.8', abi: 'arm64-v8a' })
 })
 
+test('accepts an x86_64 release APK when that ABI is requested', () => {
+  const x86 = {
+    ...release,
+    entries: 'AndroidManifest.xml\nassets/index.android.bundle\nlib/x86_64/libreactnative.so\n',
+    abi: 'x86_64',
+  }
+  assert.deepEqual(checkApk(x86), { versionName: '0.3.8', abi: 'x86_64' })
+})
+
+test('rejects an arm64 APK when x86_64 is requested', () => {
+  assert.throws(() => checkApk({ ...release, abi: 'x86_64' }), /unexpected files under lib/)
+})
+
+test('rejects an ABI the script cannot build', () => {
+  assert.throws(() => checkApk({ ...release, abi: 'armeabi-v7a' }), /unsupported ABI armeabi-v7a/)
+})
+
 test('rejects an APK without the React Native bundle', () => {
   const entries = release.entries.replace('assets/index.android.bundle\n', '')
   assert.throws(() => checkApk({ ...release, entries }), /missing assets\/index\.android\.bundle/)
