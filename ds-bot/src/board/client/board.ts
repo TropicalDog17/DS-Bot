@@ -1,8 +1,9 @@
 import { createElement as h, memo as reactMemo, useCallback, useEffect, useLayoutEffect, useMemo as reactUseMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 const memo = typeof reactMemo === 'function' ? reactMemo : (fn => fn)
 const useMemo = typeof reactUseMemo === 'function' ? reactUseMemo : (fn => fn())
 import { BotMark } from '../../client/mark.ts'
-import { ChevronLeftIcon, PlusIcon, ReplyIcon } from '../../client/icons.ts'
+import { ChevronLeftIcon, CopyIcon, PlusIcon, ReplyIcon } from '../../client/icons.ts'
 import { useEscape } from '../../client/overlay-hooks.ts'
 import { clockLabel, elapsedLabel, relativeShort } from '../../client/text.ts'
 import { workPhrase } from '../../client/cells.ts'
@@ -251,12 +252,26 @@ function ThreadBar({ replies, roster, unread, onOpen }) {
 }
 
 const Thread = memo(function Thread({ notes, roster, awaiting, worker, live, pick, busy, repliesByRoot, unreadThreads, onOpenThread }) {
+  const [ctxMenu, setCtxMenu] = useState(null)
+  useEffect(() => {
+    if (ctxMenu === null || typeof window === 'undefined') return undefined
+    const close = () => setCtxMenu(null)
+    const onDown = (event) => { if (!(event.target instanceof Element) || !event.target.closest('.bt-menu')) close() }
+    const onKey = (event) => { if (event.key === 'Escape') { event.stopPropagation(); close() } }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey, true)
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true) }
+  }, [ctxMenu !== null])
   const cards = roster.board?.cards ?? {}
   const asked = notes.findLastIndex(note => Array.isArray(note.options) && note.options.length > 0)
   const answer = asked < 0 ? undefined : notes.slice(asked + 1).find(note => note.by === undefined || note.by === USER)
   const working = Array.isArray(live?.steps) && live.steps.length > 0 ? live.steps : undefined
   const waiter = roster.byId?.[awaiting?.botId ?? (working ? worker : undefined)]
   const open = roster.board?.trace === 'all'
+  const menuStyle = ctxMenu === null || typeof window === 'undefined' ? undefined : {
+    left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 210)),
+    top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 96)),
+  }
   return h('ol', { className: 'bt-board-thread' },
     notes.map((note, index) => {
       const bot = note.by === undefined || note.by === USER ? undefined : roster.byId?.[note.by]
@@ -266,7 +281,11 @@ const Thread = memo(function Thread({ notes, roster, awaiting, worker, live, pic
       const unread = Boolean(rootKey && Array.isArray(unreadThreads) && unreadThreads.includes(rootKey))
       const canThread = onOpenThread !== undefined && !note.pending
       const openHere = () => onOpenThread?.({ id: rootKey, rootIndex: note._rootIndex ?? index })
-      return h('li', { key: note.pendingId ?? note.id ?? index, className: 'bt-board-msg', 'data-by': fromBot ? 'bot' : 'user', 'data-pending': note.pending ? true : undefined },
+      const onContextMenu = canThread ? (event) => {
+        event.preventDefault()
+        setCtxMenu({ x: event.clientX, y: event.clientY, text: note.text, openHere })
+      } : undefined
+      return h('li', { key: note.pendingId ?? note.id ?? index, className: 'bt-board-msg', 'data-by': fromBot ? 'bot' : 'user', 'data-pending': note.pending ? true : undefined, onContextMenu },
         fromBot ? (bot ? h(BotMark, { bot, size: 24 }) : h('span', { className: 'bt-board-msg-mark', 'aria-hidden': true })) : null,
         h('div', { className: 'bt-board-msg-body' },
           fromBot ? h(TraceFold, { trace: note.trace, open }) : null,
@@ -286,7 +305,17 @@ const Thread = memo(function Thread({ notes, roster, awaiting, worker, live, pic
       h(BotMark, { bot: waiter, size: 24 }),
       h('div', { className: 'bt-board-msg-body' },
         working ? h(Trace, { steps: working, live: true, open }) : null,
-        h('span', { className: 'bt-board-msg-text bt-board-dots', 'aria-hidden': true }, h('i'), h('i'), h('i')))) : null)
+        h('span', { className: 'bt-board-msg-text bt-board-dots', 'aria-hidden': true }, h('i'), h('i'), h('i')))) : null,
+    ctxMenu !== null && typeof document !== 'undefined' && typeof createPortal === 'function' ? createPortal(
+      h('div', { className: 'bt-menu', role: 'menu', 'aria-label': t('Message actions'), style: menuStyle },
+        h('button', { type: 'button', role: 'menuitem', onClick: () => { const fn = ctxMenu.openHere; setCtxMenu(null); fn() } },
+          h(ReplyIcon), h('span', { className: 'bt-menu-label' }, t('Reply in thread'))),
+        h('button', { type: 'button', role: 'menuitem', onClick: () => {
+          const selected = typeof window !== 'undefined' ? window.getSelection?.()?.toString().trim() : ''
+          void navigator.clipboard?.writeText(selected || ctxMenu.text)
+          setCtxMenu(null)
+        } }, h(CopyIcon), h('span', { className: 'bt-menu-label' }, t('Copy')))),
+      document.body) : null)
 })
 
 const Steps = memo(function Steps({ card, cards }) {
