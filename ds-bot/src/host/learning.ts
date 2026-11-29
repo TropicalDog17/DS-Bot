@@ -275,8 +275,19 @@ export function install(rt) {
   const on = config.learning !== false && config.memory !== false
   const view = () => ({})
   if (!on) {
-    Object.assign(rt, { learningView: view, learningSettledView: view, learningEndpoint: async () => { throw new Error('Learning is turned off on this host') }, learningRun: async () => 0 })
+    Object.assign(rt, { learningView: view, learningSettledView: view, learningEndpoint: async () => { throw new Error('Learning is turned off on this host') }, learningRun: async () => 0, onLearning: () => () => {} })
     return
+  }
+
+  const learningListeners = new Set<() => void>()
+  const onLearning = (listener: () => void) => {
+    learningListeners.add(listener)
+    return () => { learningListeners.delete(listener) }
+  }
+  const notifyLearning = () => {
+    for (const listener of learningListeners) {
+      try { listener() } catch {}
+    }
   }
 
   const root = join(home, 'learning')
@@ -607,6 +618,7 @@ export function install(rt) {
         }
       }
       await persist()
+      if (made > 0) notifyLearning()
       return made
     })().finally(() => { running = undefined })
     return running
@@ -658,6 +670,7 @@ export function install(rt) {
         : { name: proposal.name, description: proposal.description, at: Date.now() }
       store.declined = [...store.declined, decline].slice(-settings.declinedMax)
       await persist()
+      notifyLearning()
       return { applied: false }
     }
     approving.add(id)
@@ -666,6 +679,7 @@ export function install(rt) {
       else await applySkill(proposal)
       settle(proposal, 'approved')
       await persist()
+      notifyLearning()
       return { applied: true }
     } finally {
       approving.delete(id)
@@ -714,6 +728,7 @@ export function install(rt) {
     settle(proposal, 'revised')
     data().proposals[next.id] = { ...next, revisionOf: id }
     await persist()
+    notifyLearning()
     return { revised: true, id: next.id }
   }
 
@@ -826,5 +841,5 @@ export function install(rt) {
     return result
   }
 
-  Object.assign(rt, { learningView, learningSettledView, learningEndpoint, learningRun: run })
+  Object.assign(rt, { learningView, learningSettledView, learningEndpoint, learningRun: run, onLearning })
 }

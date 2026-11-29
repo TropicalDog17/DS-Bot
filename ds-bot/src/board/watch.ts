@@ -16,7 +16,7 @@ export function pushText(card, who, what) {
   return oneLine(`${who} · ${tagOf(card)}: ${what}`, PUSH_MAX)
 }
 
-export function pushFor(action, before, card, nameOf, { now = Date.now(), lastPush, progressBefore }: any = {}) {
+export function pushFor(action, before, card, nameOf) {
   if (card === undefined) return undefined
   const who = nameOf(card.assignee)
   if (action === 'ask') {
@@ -29,10 +29,6 @@ export function pushFor(action, before, card, nameOf, { now = Date.now(), lastPu
   if (action === 'update' && card.status === 'blocked' && before !== 'blocked') {
     return pushText(card, who, `"${card.title}" is blocked${card.need ? `: ${card.need}` : card.progress ? `: ${card.progress}` : ''}`)
   }
-  if (action === 'update' && card.progress && card.progress !== progressBefore
-    && now - (card.createdAt ?? now) >= PROGRESS_AFTER_MS && (lastPush === undefined || now - lastPush >= PROGRESS_PUSH_MS)) {
-    return pushText(card, who, `"${card.title}": ${card.progress}`)
-  }
   if (action === 'complete' && card.status === 'review') {
     const prs = prsOf(card.links)
     return pushText(card, who, prs.length === 0
@@ -40,7 +36,11 @@ export function pushFor(action, before, card, nameOf, { now = Date.now(), lastPu
       : `"${card.title}" is ready for review, merge ${prs.map(prName).join(', ')}: ${card.result ?? ''}`)
   }
   if (action === 'complete') return pushText(card, who, `"${card.title}" is ready for review: ${card.result ?? ''}`)
-  if (action === 'merged') return pushText(card, who, `"${card.title}" is merged and waits for your review: ${card.result ?? ''}`)
+  if (action === 'merged') {
+    const prs = prsOf(card.links)
+    const merged = prs.length === 0 ? 'is merged' : `${prs.map(prName).join(', ')} merged`
+    return pushText(card, who, `"${card.title}": ${merged}, waiting for your review`)
+  }
   if (action === 'cancel') return pushText(card, who, `stopped "${card.title}"${card.reason ? `: ${card.reason}` : ''}`)
   return undefined
 }

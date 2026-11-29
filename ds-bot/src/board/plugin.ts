@@ -185,7 +185,12 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
           break
         }
         case 'push': {
-          const sent = Promise.resolve().then(() => notes.push?.({ cardId: card.id, botId: card.assignee, text: effect.text }))
+          const sent = Promise.resolve().then(() => notes.push?.({
+            cardId: card.id,
+            botId: card.assignee,
+            text: effect.text,
+            ...(Array.isArray(effect.options) && effect.options.length > 0 ? { options: effect.options } : {}),
+          }))
             .catch(error => warn('ds-bot-board: push for %s failed: %s', card.id, error))
           if (waitForPush) await sent
           break

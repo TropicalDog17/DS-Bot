@@ -55,6 +55,15 @@ export function install(rt) {
         numbersMulti: 'reply with the numbers, separated by spaces',
         allow: 'Allow once',
         reject: 'Reject',
+        approve: 'Approve',
+        decline: 'Decline',
+        approved: 'approved',
+        declined: 'declined',
+        learningSkillCreate: `${values.bot} proposes a new skill "${values.name}":`,
+        learningSkillUpdate: `${values.bot} proposes updating skill "${values.name}":`,
+        learningAgents: `${values.bot} proposes updating AGENTS.md (${values.folder}):`,
+        learningReviseHint: 'reply to this message to request changes',
+        learningRevised: 'Revision requested.',
       },
       zh: {
         requested: '已向 DS Bot 发出连接请求，请在电脑上的 DS Bot 设置 → IM 里允许。',
@@ -204,7 +213,7 @@ export function install(rt) {
         reject: 'Ablehnen',
       },
     }
-    return (table[lang] ?? table.en)[key] ?? key
+    return table[lang]?.[key] ?? table.en[key] ?? key
   }
 
   const runtimes = new Map()
@@ -413,6 +422,19 @@ export function install(rt) {
 
   const enqueue = (conn, chatKey, job) => outbox.enqueue(conn.id, chatKey, job)
 
+  const mainDirectTargets = (conn) => {
+    const main = rt.state.mainBotIds?.[0]
+    if (main === undefined || rt.botOf(main) === undefined) return []
+    return targetsOf(conn)
+      .filter(({ chat, target }) => chat.kind === 'direct' && target?.botId === main)
+      .map(({ chatKey, chat }) => ({ conn, chatKey, chat }))
+  }
+  const cardTargets = (conn, sessionId, { allowFallback = true } = {}) => {
+    const reply = sessionId === undefined ? undefined : origin.deliveryOf(sessionId)
+    if (reply !== undefined) return reply.conn.id === conn.id ? [reply] : []
+    return allowFallback ? mainDirectTargets(conn) : []
+  }
+
   const rememberPush = async (id, messageId, entry) => {
     if (messageId === undefined || messageId === null) return
     const data = (await runtimeOf(id)).data
@@ -449,14 +471,42 @@ export function install(rt) {
     const cutoff = Date.now() - RECENT_PUSH_TTL_MS
     return list.filter(entry => entry.at > cutoff).map(entry => entry.text)
   }
-  const imPush = async ({ text: body, cardId, botId }) => {
+  const imPush = async ({ text: body, cardId, botId, options }: { text: string; cardId?: string; botId?: string; options?: string[] }) => {
     const main = rt.state.mainBotIds?.[0]
     if (main === undefined || rt.botOf(main) === undefined) return 0
+    const choices = cardId !== undefined && Array.isArray(options) && options.length > 0 ? options : undefined
+    const cardKey = choices === undefined ? undefined : `b:${cardId}:${randomBytes(3).toString('hex')}`
     let sent = 0
     for (const conn of Object.values(connections())) {
       if (!runners.has(conn.id)) continue
-      for (const { chatKey, chat, target } of targetsOf(conn)) {
-        if (chat.kind !== 'direct' || target?.botId !== main) continue
+      const targets = mainDirectTargets(conn)
+      if (targets.length === 0) continue
+      if (cardKey !== undefined && choices !== undefined) {
+        const data = await cardsOf(conn.id)
+        if (!runners.has(conn.id)) continue
+        const entries = data.cards[cardKey] ??= []
+        const buttons = imPlatform(conn.platform)?.buttons === true
+          ? choices.map((label, index) => ({ data: `${cardKey}:${index}`, label }))
+          : undefined
+        for (const { chatKey, chat } of targets) {
+          sent += 1
+          noteRecentPush(conn.id, chatKey, body, cardId)
+          entries.push({ chatKey, messageId: undefined, text: body, cardId, botId, options: choices })
+          enqueue(conn, chatKey, {
+            chat: { key: chatKey, kind: chat.kind, title: chat.title },
+            text: body,
+            buttons,
+            after: (done) => {
+              void markCard(conn.id, cardKey, chatKey, done?.messageId, body)
+              void rememberPush(conn.id, done?.messageId, { cardId, ...(botId === undefined ? {} : { botId }) })
+            },
+            onDrop: () => unmarkCard(conn.id, cardKey, chatKey),
+          })
+        }
+        scheduleWrite(conn.id)
+        continue
+      }
+      for (const { chatKey, chat } of targets) {
         sent += 1
         noteRecentPush(conn.id, chatKey, body, cardId)
         const after = cardId === undefined ? undefined : (done) => { void rememberPush(conn.id, done?.messageId, { cardId, ...(botId === undefined ? {} : { botId }) }) }
@@ -464,6 +514,24 @@ export function install(rt) {
       }
     }
     return sent
+  }
+  const settleBoardAskForCard = async (conn, cardId, answer) => {
+    const data = runtimes.get(conn.id)?.data
+    if (data === undefined) return
+    let touched = false
+    for (const [cardKey, entries] of Object.entries(data.cards) as [string, any[]][]) {
+      if (!cardKey.startsWith(`b:${cardId}:`)) continue
+      for (const entry of entries) {
+        if (entry.answer === undefined) {
+          entry.answer = answer
+          touched = true
+        }
+      }
+    }
+    if (touched) {
+      scheduleWrite(conn.id)
+      await settledEdits(conn)
+    }
   }
   const replyToPush = async (conn, msg, body) => {
     if (msg.replyTo === undefined || msg.replyTo === null || typeof msg.text !== 'string' || msg.text === '') return false
@@ -473,7 +541,10 @@ export function install(rt) {
     const requestId = `im:${conn.platform}:${randomUUID()}`
     origin.rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
     const result = await rt.cardNote?.({ cardId: pushed.cardId, text: msg.text, requestId })
-    if (result === true) return true
+    if (result === true) {
+      await settleBoardAskForCard(conn, pushed.cardId, body || text('answered'))
+      return true
+    }
     if (result?.error !== undefined) {
       origin.forgetRequest(requestId)
       await sendTo(conn, msg.chat.key, msg.chat, result.error)
@@ -569,13 +640,66 @@ export function install(rt) {
     }
     return 'answered'
   }
+  const answerBoardAsk = async (conn, chat, cardKey, label, senderId) => {
+    const held = openCard(conn, chat.key, cardKey)
+    if (held === undefined || typeof held.entry.cardId !== 'string') return false
+    const requestId = `im:${conn.platform}:${randomUUID()}`
+    origin.rememberRequest(requestId, conn, chat.key, senderId)
+    const result = await rt.cardNote?.({ cardId: held.entry.cardId, text: label, requestId })
+    if (result?.error !== undefined) {
+      origin.forgetRequest(requestId)
+      await sendCardReply(conn, chat, result.error)
+      return 'answered'
+    }
+    if (result !== true) origin.forgetRequest(requestId)
+    await settleCard(conn.id, held.cardKey, label)
+    await settledEdits(conn)
+    return 'answered'
+  }
+  const answerLearningCard = async (conn, chat, cardKey, approve) => {
+    const held = openCard(conn, chat.key, cardKey)
+    if (held === undefined) return false
+    try {
+      await rt.learningEndpoint?.('learning-answer', { id: held.cardKey.slice(2), approve })
+      await settleCard(conn.id, held.cardKey, approve ? text('approved') : text('declined'))
+      await settledEdits(conn)
+    } catch (error) {
+      if (error?.code === 'bot/stale') {
+        await settleCard(conn.id, held.cardKey, text('answered'))
+        await sendCardReply(conn, chat, text('stale'))
+        await settledEdits(conn)
+        return 'stale'
+      }
+      await sendCardReply(conn, chat, String(error?.message ?? error))
+      return 'answered'
+    }
+    return 'answered'
+  }
+  const replyToLearning = async (conn, msg, body) => {
+    if (msg.replyTo === undefined || msg.replyTo === null || body === '') return false
+    const data = (await runtimeOf(conn.id)).data
+    const replyId = String(msg.replyTo)
+    for (const [cardKey, entries] of Object.entries(data.cards) as [string, any[]][]) {
+      if (!cardKey.startsWith('l:')) continue
+      const match = entries.find(entry => entry.chatKey === msg.chat.key && entry.answer === undefined && entry.messageId !== undefined && String(entry.messageId) === replyId)
+      if (match === undefined) continue
+      try {
+        await rt.learningEndpoint?.('learning-revise', { id: cardKey.slice(2), note: body })
+        await sendCardReply(conn, msg.chat, text('learningRevised'))
+      } catch (error) {
+        await sendCardReply(conn, msg.chat, String(error?.message ?? error))
+      }
+      return true
+    }
+    return false
+  }
   const sendCardReply = async (conn, chat, body) => sendText(conn, { key: chat.key, kind: chat.kind, title: chat.title }, body)
 
   const newestOpenCard = (conn, chatKey) => {
     const data = runtimes.get(conn.id)?.data
     if (data === undefined) return undefined
     for (const [cardKey, entries] of (Object.entries(data.cards) as [string, any[]][]).reverse()) {
-      if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:')) continue
+      if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('b:') && !cardKey.startsWith('l:')) continue
       const entry = entries.find(item => item.chatKey === chatKey && item.answer === undefined)
       if (entry !== undefined) return { cardKey, entry }
     }
@@ -613,6 +737,7 @@ export function install(rt) {
       await sendText(conn, msg.chat, text(stopped ? 'stopped' : 'idle'))
       return
     }
+    if (await replyToLearning(conn, msg, body)) return
     const aboutCard = await replyToPush(conn, msg, body)
     if (aboutCard === true) return
     if (NUMBERS.test(body)) {
@@ -634,6 +759,15 @@ export function install(rt) {
         && rt.approvalsView().some(entry => `a:${entry.id}` === held.cardKey)) {
         const answered = await answerApprovalCard(conn, msg.chat, held.cardKey, picked[0] === 1 ? 'allow' : 'reject')
         if (answered === 'answered') origin.claimChat(conn, msg.chat, msg.sender.id)
+        if (answered !== false) return
+      } else if (held !== undefined && held.cardKey.startsWith('b:')
+        && picked.length === 1 && held.entry.options?.[picked[0] - 1] !== undefined) {
+        const answered = await answerBoardAsk(conn, msg.chat, held.cardKey, held.entry.options[picked[0] - 1], msg.sender.id)
+        if (answered !== false) return
+      } else if (held !== undefined && held.cardKey.startsWith('l:')
+        && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
+        && learningProposals().some(entry => `l:${entry.id}` === held.cardKey)) {
+        const answered = await answerLearningCard(conn, msg.chat, held.cardKey, picked[0] === 1)
         if (answered !== false) return
       }
     }
@@ -701,8 +835,32 @@ export function install(rt) {
         if (answered === 'answered') origin.claimChat(conn, chat, action.sender.id)
         else if (answered === false) await sendCardReply(conn, chat, text('stale'))
       }
+      return
+    }
+    if (data.startsWith('b:') && cut > 2) {
+      const held = openCard(conn, chat.key, cardKey)
+      const label = held?.entry.options?.[Number(choice)]
+      if (label === undefined) {
+        await sendCardReply(conn, chat, text('stale'))
+        return
+      }
+      const answered = await answerBoardAsk(conn, chat, cardKey, label, action.sender.id)
+      if (answered === false) await sendCardReply(conn, chat, text('stale'))
+      return
+    }
+    if (data.startsWith('l:') && cut > 2) {
+      if (choice === 'approve' || choice === 'decline') {
+        const answered = await answerLearningCard(conn, chat, cardKey, choice === 'approve')
+        if (answered === false) await sendCardReply(conn, chat, text('stale'))
+      }
     }
   }
+
+  const clipText = (value, max) => {
+    const s = String(value ?? '').trim()
+    return s.length > max ? `${s.slice(0, max)} […]` : s
+  }
+  const learningProposals = (): any[] => (Object.values(rt.learningView?.() ?? {}) as any[][]).flat()
 
   const cardText = {
     question: (bot, question) => {
@@ -715,10 +873,31 @@ export function install(rt) {
       return `${text('question', { bot })}${question.question}${question.detail ? `\n${question.detail}` : ''}\n${options}\n(${hint})`
     },
     approval: (bot, entry) => `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`,
+    learning: (bot, proposal, hasButtons) => {
+      const lines = []
+      if (proposal.kind === 'agents') {
+        lines.push(text('learningAgents', { bot, folder: proposal.folder }))
+        for (const edit of proposal.edits ?? []) {
+          const prefix = edit.op === 'add' ? '+' : edit.op === 'remove' ? '-' : '~'
+          const body = clipText(edit.op === 'remove' ? edit.old : edit.text, 300)
+          lines.push(`${prefix} ${body}${edit.why ? `\n  (${clipText(edit.why, 200)})` : ''}`)
+        }
+      } else {
+        lines.push(text(proposal.action === 'create' ? 'learningSkillCreate' : 'learningSkillUpdate', { bot, name: proposal.name }))
+        if (proposal.description) lines.push(proposal.description)
+        if (proposal.why) lines.push(`Why: ${proposal.why}`)
+        if (proposal.content) lines.push(clipText(proposal.content, 1200))
+      }
+      lines.push(hasButtons
+        ? `(${text('learningReviseHint')})`
+        : `(1 ${text('approve')} / 2 ${text('decline')}; ${text('learningReviseHint')})`)
+      return lines.join('\n')
+    },
   }
   const cardButtons = {
     question: (question) => (question.multiSelect === true || questionsOf(question).length > 1 ? undefined : (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))),
     approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
+    learning: (id) => [{ data: `l:${id}:approve`, label: text('approve') }, { data: `l:${id}:decline`, label: text('decline') }],
   }
 
   const sendCard = async (conn, cardKey, targets, body, buttons?) => {
@@ -753,17 +932,17 @@ export function install(rt) {
         const botId = rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
-        const reply = origin.deliveryOf(sessionId)
-        if (reply === undefined || reply.conn.id !== conn.id) continue
+        const targets = cardTargets(conn, sessionId, { allowFallback: rt.chatOwners.has(sessionId) })
+        if (targets.length === 0) continue
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
-        await sendCard(conn, cardKey, [reply], cardText.question(bot.name, question), buttons)
+        await sendCard(conn, cardKey, targets, cardText.question(bot.name, question), buttons)
       }
       for (const entry of rt.approvalsView?.() ?? []) {
         const cardKey = `a:${entry.id}`
         const bot = rt.botOf(entry.botId)
-        const reply = origin.deliveryOf(entry.roomId !== undefined ? (rt.roomOf(entry.roomId)?.sessionId ?? entry.roomId) : chatOfBot(entry.botId))
-        if (reply === undefined || reply.conn.id !== conn.id) continue
-        const targets = [reply]
+        const sessionId = entry.roomId !== undefined ? (rt.roomOf(entry.roomId)?.sessionId ?? entry.roomId) : (entry.sessionId ?? chatOfBot(entry.botId))
+        const targets = cardTargets(conn, sessionId)
+        if (targets.length === 0) continue
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id) : undefined
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons)
       }
@@ -773,20 +952,28 @@ export function install(rt) {
         for (const request of list) {
           const cardKey = `s:${request.id}`
           if (request.status !== 'pending') continue
-          const reply = origin.deliveryOf(chatOfBot(botId))
-          if (reply === undefined || reply.conn.id !== conn.id) continue
-          await sendCard(conn, cardKey, [reply], text('secretAsk', { bot: bot.name, name: request.name }))
+          const targets = cardTargets(conn, chatOfBot(botId))
+          if (targets.length === 0) continue
+          await sendCard(conn, cardKey, targets, text('secretAsk', { bot: bot.name, name: request.name }))
         }
       }
       for (const [sessionId, view] of Object.entries(state.views ?? {}) as [string, any][]) {
         const cardKey = `v:${view.id}`
-        const botId = rt.chatOwners.get(sessionId)
+        const botId = rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
-        const reply = origin.deliveryOf(sessionId)
-        if (reply === undefined || reply.conn.id !== conn.id) continue
+        const targets = cardTargets(conn, sessionId, { allowFallback: rt.chatOwners.has(sessionId) })
+        if (targets.length === 0) continue
         const form = viewCardText({ title: view.title, view: view.view })
-        await sendCard(conn, cardKey, [reply], `${text('viewShow', { bot: bot.name })}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}`)
+        await sendCard(conn, cardKey, targets, `${text('viewShow', { bot: bot.name })}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}`)
+      }
+      for (const proposal of learningProposals()) {
+        const cardKey = `l:${proposal.id}`
+        const bot = rt.botOf(proposal.botId)
+        const targets = mainDirectTargets(conn)
+        if (targets.length === 0) continue
+        const hasButtons = imPlatform(conn.platform)?.buttons === true
+        await sendCard(conn, cardKey, targets, cardText.learning(bot?.name ?? '?', proposal, hasButtons), hasButtons ? cardButtons.learning(proposal.id) : undefined)
       }
     }
   }
@@ -815,12 +1002,15 @@ export function install(rt) {
       const openIds = new Set((Object.values(state.questions ?? {}) as any[]).map(question => `q:${question.id}`))
       const openSecret = new Set((Object.values(state.secretRequests ?? {}) as any[][]).flat().filter(entry => entry.status === 'pending').map(entry => `s:${entry.id}`))
       const openViews = new Set((Object.values(state.views ?? {}) as any[]).map(view => `v:${view.id}`))
-      const openCard = cardKey => cardKey.startsWith('q:') ? openIds.has(cardKey)
+      const openLearning = new Set(learningProposals().map(proposal => `l:${proposal.id}`))
+      const openCard = (cardKey, entries) => cardKey.startsWith('q:') ? openIds.has(cardKey)
         : cardKey.startsWith('a:') ? rt.approvalsView().some(entry => `a:${entry.id}` === cardKey)
           : cardKey.startsWith('s:') ? openSecret.has(cardKey)
-            : cardKey.startsWith('v:') ? openViews.has(cardKey) : false
+            : cardKey.startsWith('v:') ? openViews.has(cardKey)
+              : cardKey.startsWith('l:') ? openLearning.has(cardKey)
+                : cardKey.startsWith('b:') ? entries.some(entry => entry.answer === undefined) : false
       for (const [cardKey, entries] of Object.entries(data.cards) as [string, any[]][]) {
-        if (openCard(cardKey)) continue
+        if (openCard(cardKey, entries)) continue
         for (const entry of entries) {
           if (entry.answer === undefined) {
             entry.answer = text('answered')
@@ -835,7 +1025,7 @@ export function install(rt) {
       const editable = runners.get(conn.id)?.handle?.edit !== undefined
       let pruned = false
       for (const [cardKey, entries] of Object.entries(data.cards) as [string, any[]][]) {
-        if (openCard(cardKey)) continue
+        if (openCard(cardKey, entries)) continue
         const droppable = entries.length === 0 || entries.every(entry => entry.answer !== undefined
           && (entry.edited === true || entry.messageId === undefined || !editable || conn.chats?.[entry.chatKey] === undefined))
         if (droppable) {
@@ -1211,12 +1401,15 @@ export function install(rt) {
   rt.onApproval((kind, data) => {
     if (kind === 'open') {
       void (async () => {
-        const sessionId = data.roomId !== undefined ? (rt.roomOf(data.roomId)?.sessionId ?? data.roomId) : chatOfBot(data.botId)
-        const reply = origin.deliveryOf(sessionId)
-        if (reply === undefined) return
+        const sessionId = data.roomId !== undefined ? (rt.roomOf(data.roomId)?.sessionId ?? data.roomId) : (data.sessionId ?? chatOfBot(data.botId))
         const bot = rt.botOf(data.botId)
-        const buttons = imPlatform(reply.conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
-        await sendCard(reply.conn, `a:${data.id}`, [reply], cardText.approval(bot?.name ?? '?', data), buttons)
+        for (const conn of Object.values(connections())) {
+          if (!runners.has(conn.id)) continue
+          const targets = cardTargets(conn, sessionId)
+          if (targets.length === 0) continue
+          const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
+          await sendCard(conn, `a:${data.id}`, targets, cardText.approval(bot?.name ?? '?', data), buttons)
+        }
       })().catch(error => rt.warn('ds-bot: im approval card failed: %s', error))
       return
     }
@@ -1231,6 +1424,10 @@ export function install(rt) {
   rt.onSaved(() => {
     void diffCards().then(settleGone).catch(() => {})
     void sync().catch(() => {})
+  })
+
+  const stopWatchingLearning = rt.onLearning?.(() => {
+    void diffCards().then(settleGone).catch(() => {})
   })
 
   const syncOrigins = () => {
@@ -1248,6 +1445,7 @@ export function install(rt) {
       stopped = true
       clearInterval(interval)
       stopWatchingSessions?.()
+      stopWatchingLearning?.()
       origin.clear()
       return Promise.all([...runners.keys()].map(stop)).then(async () => {
         for (const held of runtimes.values()) if (held.timer !== undefined) clearTimeout(held.timer)

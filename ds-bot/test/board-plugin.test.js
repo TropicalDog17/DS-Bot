@@ -205,7 +205,7 @@ test('a merged PR keeps the card in Review until the user accepts it', async (t)
   assert.deepEqual(await h.handle.mergeOnce(), [id])
   let [card] = h.cards()
   assert.deepEqual([card.status, card.waitsMerge, card.doneAt, card.need], ['review', undefined, undefined, 'Review the result, then move the card to Done if you accept it.'])
-  assert.match(h.team.pushes.at(-1).text, /is merged and waits for your review: Gate in place/)
+  assert.match(h.team.pushes.at(-1).text, /"Ship the gate": o\/r#31 merged, waiting for your review/)
 
   await h.post('move', { id, status: 'done' })
   card = h.cards()[0]
@@ -813,9 +813,10 @@ test('a Bot\'s ask, Review and cancel push a short line naming the card; the use
   ])
   assert.deepEqual(h.team.pushes[0].cardId, card.id)
   assert.deepEqual(h.team.pushes[0].botId, 'b')
+  assert.deepEqual(h.team.pushes[0].options, ['Yes', 'No'])
 })
 
-test('a long card pushes a blocked card, and its progress at most every half hour', async (t) => {
+test('a long card pushes when blocked, and does not spam periodic progress updates', async (t) => {
   let clock = 0
   const h = host(t, { now: () => clock })
   await h.tool({ action: 'open', title: 'Load test', key: 'LIFE-5', assignee: 'Writer', brief: 'Measure p99.' }, 'a')
@@ -828,13 +829,10 @@ test('a long card pushes a blocked card, and its progress at most every half hou
   await h.tool({ action: 'update', id: card.id, status: 'blocked', need: 'the staging password' }, 'b')
   await h.tool({ action: 'update', id: card.id, status: 'active' }, 'b')
   clock += PROGRESS_PUSH_MS
-  await h.tool({ action: 'update', id: card.id, progress: 'three quarters done' }, 'b')
   await h.tool({ action: 'update', id: card.id, progress: 'all runs done, writing it up' }, 'b')
   await h.settle()
   assert.deepEqual(h.team.pushes.map(push => push.text), [
-    'Writer · LIFE-5: "Load test": half of the runs done',
     'Writer · LIFE-5: "Load test" is blocked: the staging password',
-    'Writer · LIFE-5: "Load test": all runs done, writing it up',
   ])
 })
 
@@ -862,40 +860,17 @@ test('board outcomes carry their effects and clear the push stamp on close', () 
   assert.equal(another.pushedAt, undefined)
 })
 
-test('the progress push throttle survives a restart and is saved before sending', async (t) => {
+test('progress-only updates save progress without pushing to IM', async (t) => {
   let clock = 2 * PROGRESS_PUSH_MS
-  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-board-throttle-'))
-  const file = join(dir, 'board.json')
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const id = 'c_load'
-  const pushedAt = clock - 1_000
-  writeFileSync(file, JSON.stringify({ version: 1, cards: { [id]: {
-    id, title: 'Load test', assignee: 'b', openedBy: 'b', status: 'active',
-    createdAt: 0, updatedAt: pushedAt, progress: 'Started', pushedAt,
-  } } }))
-  const pushes = []
-  const h = host(t, { file, now: () => clock, notes: { push: push => {
-    pushes.push({ ...push, savedAt: JSON.parse(readFileSync(file, 'utf8')).cards[id].pushedAt })
-  } } })
-  assert.match(await h.tool({ action: 'update', id, progress: 'Half done' }), /^Updated c_load/)
-  assert.deepEqual(pushes, [])
-  assert.equal(h.cards()[0].pushedAt, pushedAt)
-  clock = pushedAt + PROGRESS_PUSH_MS
-  assert.match(await h.tool({ action: 'update', id, progress: 'Tested all runs' }), /^Updated c_load/)
-  assert.deepEqual(pushes, [{ cardId: id, botId: 'b', text: 'Writer · c_load: "Load test": Tested all runs', savedAt: clock }])
-})
-
-test('two progress changes within one throttle window send one push', async (t) => {
-  let clock = 0
   const h = host(t, { now: () => clock })
   await h.tool({ action: 'open', title: 'Load test', brief: 'Measure p99.' })
   const [{ id }] = h.cards()
-  clock = PROGRESS_AFTER_MS
+  clock += PROGRESS_PUSH_MS
   await h.tool({ action: 'update', id, progress: 'Half done' })
-  clock += PROGRESS_PUSH_MS - 1
+  clock += PROGRESS_PUSH_MS
   await h.tool({ action: 'update', id, progress: 'Writing results' })
   assert.equal(h.cards()[0].progress, 'Writing results')
-  assert.deepEqual(h.team.pushes.map(push => push.text), [`Writer · ${id}: "Load test": Half done`])
+  assert.deepEqual(h.team.pushes, [])
 })
 
 test('a completed card waits in Review, and completing it again sends no second push', async (t) => {
@@ -990,8 +965,7 @@ test('the watchdog tells the user once about a stuck card, a card left in Review
   clock = 29 * hour
   assert.deepEqual((await h.handle.watchOnce()).map(alert => alert.text), [`Writer · ${stuck.id}: "Stuck work" has not moved for 4h`])
   await h.settle()
-  assert.equal(h.team.pushes.map(push => push.text).at(-2), `Writer · ${stuck.id}: "Stuck work": half way`)
-  assert.equal(h.team.pushes.length, 5)
+  assert.equal(h.team.pushes.length, 4)
 })
 
 test('disposing the board stops an in-flight watchdog before it saves or pushes', async (t) => {
@@ -1256,7 +1230,7 @@ test('a card finished while its PR is open waits in Review, and the user moves i
   [card] = h.cards()
   assert.deepEqual([card.status, card.result, card.waitsMerge, card.need, card.doneAt], ['review', 'Draft in docs/news.md', undefined, 'Review the result, then move the card to Done if you accept it.', undefined])
   assert.deepEqual(h.team.state.bots.b.openParts.map(part => part.card), [id])
-  assert.match(h.team.pushes.at(-1).text, /"Draft the newsletter" is merged and waits for your review: Draft in docs\/news\.md/)
+  assert.match(h.team.pushes.at(-1).text, /"Draft the newsletter": o\/r#7, o\/r#8 merged, waiting for your review/)
   assert.equal(h.team.delivered.length, reports)
   assert.deepEqual(await h.handle.mergeOnce(), [])
 

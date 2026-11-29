@@ -223,13 +223,21 @@ export function notesService(rt) {
       })
       return { where: where === 'own' ? 'chat' : where }
     },
-    // { cardId?, botId?, text } -> { sent: number }. A short line to the user's phone: the
+    // { cardId?, botId?, text, options? } -> { sent: number }. A short line to the user's phone: the
     // Main Bot's own IM chats get it with no message of theirs having asked (im/index.js
     // push). A reply to it there comes back through onCardNote.
-    async push({ cardId, botId, text }: Record<string, any> = {}) {
+    async push({ cardId, botId, text, options }: Record<string, any> = {}) {
       const line = oneLine(text, PUSH_MAX)
       if (line === '' || typeof rt.imPush !== 'function') return { sent: 0 }
-      return { sent: await rt.imPush({ text: line, ...(typeof cardId === 'string' ? { cardId } : {}), ...(typeof botId === 'string' ? { botId } : {}) }) }
+      const choices = Array.isArray(options) ? options.map(item => oneLine(item, 80)).filter(Boolean) : undefined
+      return {
+        sent: await rt.imPush({
+          text: line,
+          ...(typeof cardId === 'string' ? { cardId } : {}),
+          ...(typeof botId === 'string' ? { botId } : {}),
+          ...(choices !== undefined && choices.length > 0 ? { options: choices } : {}),
+        }),
+      }
     },
     // listener({ cardId, text, requestId }) -> Promise<boolean>: true when it took the
     // reply (the board saves it on the card and delivers it). Returns the unsubscribe.

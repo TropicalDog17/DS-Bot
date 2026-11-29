@@ -246,12 +246,14 @@ export function createBoard({ roster, now = Date.now }) {
   const reopenOf = card => backOf(card, 'Done', 'The user wants more done on it. If the card does not say what, ask with board ask before you change anything; do not redo what is done.')
   const rejectOf = card => backOf(card, 'in Review', 'The user did not accept it. If the card does not say what to change, ask with board ask before you change anything; do not redo what is done.')
   const outcome = (card, said?, effects: any[] = []) => ({ card, said, effects })
-  const withPush = (action, result, before?, progressBefore?) => {
+  const withPush = (action, result, before?) => {
     const { card, effects } = result
     const at = now()
-    const text = pushFor(action, before, card, nameOf, { now: at, lastPush: card.pushedAt, progressBefore })
+    const text = pushFor(action, before, card, nameOf)
     if (text !== undefined) {
-      effects.push({ kind: 'push', text })
+      const asked = action === 'ask' ? (card.notes ?? []).at(-1) : undefined
+      const options = Array.isArray(asked?.options) && asked.options.length > 0 ? asked.options : undefined
+      effects.push({ kind: 'push', text, ...(options === undefined ? {} : { options }) })
       if (isOpen(card) && !effects.some(effect => effect.kind === 'close')) card.pushedAt = at
     }
     return result
@@ -398,7 +400,7 @@ export function createBoard({ roster, now = Date.now }) {
       touch(card)
       const ask = WAITING_STATUSES.includes(card.status) && !card.need ? ' Say with need what the user must do, with the link to it.' : ''
       const moved = reassigning ? ` Moved ${label(card)} to ${nameOf(assignee)}.` : ''
-      return withPush('update', outcome(card, `Updated ${label(card)} (${COLUMN[card.status]}).${moved}${ask}`, effects), before, progressBefore)
+      return withPush('update', outcome(card, `Updated ${label(card)} (${COLUMN[card.status]}).${moved}${ask}`, effects), before)
     },
     ask(cards, self, _roomId, args) {
       const card = pick(cards, args.id, self)

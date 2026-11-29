@@ -1960,3 +1960,168 @@ test('a plain DM to the Main Bot after a board push carries that push as context
   await dm(s, 'u1', 'next question')
   assert.equal(s.prompts.at(-1).content[0].text, 'next question')
 })
+
+test('questions, approvals, secrets and views without an IM origin forward to the Main Bot direct chat', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  await s.rt.save()
+  await s.flush()
+  s.fake.sent.length = 0
+
+  // Worker Bot (b) asks a question started from Web (no IM origin).
+  s.emitEvent('b', 'user/message', { source: { kind: 'web' }, content: [{ type: 'text', text: 'from web' }] })
+  s.rt.state.questions.b = { id: 'qw-worker', question: 'Deploy to prod?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  await s.rt.save()
+  await s.flush()
+  const qCard = s.fake.sent.find(entry => entry.buttons?.[0]?.data === 'q:qw-worker:0')
+  assert.ok(qCard, 'worker question card forwarded to Main Bot direct chat')
+  assert.equal(qCard.chat.key, 'dm-u1')
+  assert.match(qCard.text, /Writer asks: Deploy to prod\?/)
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:qw-worker:0', messageId: 1 })
+  assert.equal(s.rt.state.questions.b, undefined, 'button press answered the worker question')
+
+  // Worker Bot (b) triggers an approval with no IM origin.
+  s.fake.sent.length = 0
+  const decision = s.fireApprovals({ agent: { id: 'b' }, toolName: 'bash', reason: 'run migration', signal: new AbortController().signal }, () => new Promise(() => {}))
+  await s.flush()
+  const aCard = s.fake.sent.find(entry => entry.buttons?.[0]?.data.startsWith('a:'))
+  assert.ok(aCard, 'worker approval card forwarded to Main Bot direct chat')
+  assert.equal(aCard.chat.key, 'dm-u1')
+  assert.match(aCard.text, /Writer asks for approval: bash/)
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: aCard.buttons[0].data, messageId: 2 })
+  assert.deepEqual(await decision, ['allowed-once'])
+
+  // Worker Bot (b) requests a secret and shares a view with no IM origin.
+  s.fake.sent.length = 0
+  s.rt.state.secretRequests = { b: [{ id: 's-worker', name: 'PROD_TOKEN', purpose: 'deploy', status: 'pending', askedAt: 1 }] }
+  s.rt.state.views.b = { id: 'v-worker', title: 'Release checklist', view: { type: 'text', text: 'Check staging' } }
+  await s.rt.save()
+  await s.flush()
+  assert.ok(s.fake.sent.some(entry => entry.chat.key === 'dm-u1' && entry.text.includes('PROD_TOKEN')))
+  assert.ok(s.fake.sent.some(entry => entry.chat.key === 'dm-u1' && entry.text.includes('Release checklist')))
+})
+
+test('board ask push sends inline buttons and pressing one records the choice on the card', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  await s.rt.save()
+  await s.flush()
+  s.fake.sent.length = 0
+
+  const sent = await s.rt.imPush({
+    text: 'Coder · c_1: asks "Deploy": Ship now? (Đồng ý / Không đồng ý)',
+    cardId: 'c_1',
+    botId: 'b',
+    options: ['Đồng ý', 'Không đồng ý'],
+  })
+  assert.equal(sent, 1)
+  await s.flush()
+  const askMsg = s.fake.sent.at(-1)
+  assert.equal(askMsg.chat.key, 'dm-u1')
+  assert.deepEqual(askMsg.buttons.map(button => button.label), ['Đồng ý', 'Không đồng ý'])
+  assert.match(askMsg.buttons[0].data, /^b:c_1:[0-9a-f]{6}:0$/)
+
+  const notes = []
+  s.rt.cardNote = async (note) => { notes.push(note); return true }
+  await s.fake.handlers.onAction({
+    chat: { key: 'dm-u1', kind: 'direct', title: 'U1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: askMsg.buttons[0].data,
+    messageId: 1,
+  })
+  await s.flush()
+  assert.deepEqual(notes.map(note => [note.cardId, note.text]), [['c_1', 'Đồng ý']])
+  assert.ok(s.fake.edited.some(edit => edit.text.endsWith('— Đồng ý')), 'board ask message edited with chosen option')
+
+  const beforeStale = s.fake.sent.length
+  await s.fake.handlers.onAction({
+    chat: { key: 'dm-u1', kind: 'direct', title: 'U1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: askMsg.buttons[1].data,
+    messageId: 1,
+  })
+  await s.flush()
+  assert.equal(notes.length, 1, 'second press does not send another note')
+  assert.match(s.fake.sent[beforeStale].text, /already answered/)
+})
+
+test('learning skill and AGENTS.md proposals forward to IM with Approve/Decline buttons and reply-to revise', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  await s.rt.save()
+  await s.flush()
+  s.fake.sent.length = 0
+
+  const proposals = {
+    b: [
+      {
+        id: 'prop-skill-1',
+        kind: 'skill',
+        action: 'update',
+        botId: 'b',
+        name: 'release-checks',
+        description: 'Run e2e before merging PRs',
+        content: '- Always run local e2e before merge',
+        why: 'User asked to verify e2e on latest commit',
+      },
+      {
+        id: 'prop-agents-1',
+        kind: 'agents',
+        botId: 'b',
+        folder: '/repo/app',
+        edits: [{ op: 'add', after: '', text: '- Run npm test before commit', why: 'Prevent regressions' }],
+      },
+    ],
+  }
+  const calls = []
+  s.rt.learningView = () => proposals
+  s.rt.learningEndpoint = async (endpoint, body) => {
+    calls.push({ endpoint, body })
+    if (endpoint === 'learning-answer') {
+      proposals.b = proposals.b.filter(entry => entry.id !== body.id)
+      return { applied: body.approve }
+    }
+    return { revised: true, id: 'prop-agents-2' }
+  }
+  await s.rt.save()
+  await s.flush()
+
+  const skillCard = s.fake.sent.find(entry => entry.buttons?.[0]?.data === 'l:prop-skill-1:approve')
+  const agentsCard = s.fake.sent.find(entry => entry.buttons?.[0]?.data === 'l:prop-agents-1:approve')
+  assert.ok(skillCard, 'skill update proposal forwarded to IM')
+  assert.match(skillCard.text, /Writer proposes updating skill "release-checks"/)
+  assert.match(skillCard.text, /Run e2e before merging PRs/)
+  assert.deepEqual(skillCard.buttons.map(button => button.label), ['Approve', 'Decline'])
+  assert.ok(agentsCard, 'AGENTS.md proposal forwarded to IM')
+  assert.match(agentsCard.text, /Writer proposes updating AGENTS\.md \(\/repo\/app\)/)
+
+  // Approve the skill proposal via button.
+  await s.fake.handlers.onAction({
+    chat: { key: 'dm-u1', kind: 'direct', title: 'U1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'l:prop-skill-1:approve',
+    messageId: 1,
+  })
+  await s.flush()
+  assert.deepEqual(calls[0], { endpoint: 'learning-answer', body: { id: 'prop-skill-1', approve: true } })
+  assert.ok(s.fake.edited.some(edit => edit.text.endsWith('— approved')))
+
+  // Reply to the AGENTS.md proposal message to request a revision.
+  const agentsMessageId = s.fake.sent.indexOf(agentsCard) + 1
+  await dm(s, 'u1', 'also mention lint', { replyTo: agentsMessageId })
+  await s.flush()
+  assert.deepEqual(calls[1], { endpoint: 'learning-revise', body: { id: 'prop-agents-1', note: 'also mention lint' } })
+  assert.ok(s.fake.sent.some(entry => /Revision requested\./.test(entry.text)))
+})
