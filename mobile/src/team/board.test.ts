@@ -53,6 +53,17 @@ test('board state maps open columns, keeps Done separate, and reads the card det
   assert.deepEqual(boardQuestion([...notes, { by: 'user', at: 7, text: 'Minor' }]), { index: 0, options: ['Patch', 'Minor'], answer: 'Minor' })
 })
 
+test('board questions stay open after a note until the user picks one of the options', () => {
+  const notes = [
+    { by: 'writer', at: 1, text: 'Which version?', options: ['Patch', 'Minor'] },
+    { by: 'user', at: 2, text: 'Please include a changelog.' },
+    { by: 'writer', at: 3, text: 'Patch' },
+  ]
+  assert.equal(boardQuestion(notes)?.answer, undefined)
+  assert.equal(boardQuestion([...notes, { by: 'user', at: 4, text: 'Minor' }])?.answer, 'Minor')
+  assert.equal(boardQuestion([...notes, { at: 4, text: 'Patch' }])?.answer, 'Patch')
+})
+
 test('board actions send note, move, cancel and seen payloads and answer a question with note', async () => {
   const requests: unknown[] = []
   const call = async (endpoint: string, payload: unknown) => {
