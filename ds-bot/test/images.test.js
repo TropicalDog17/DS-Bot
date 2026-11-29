@@ -105,29 +105,33 @@ test('assembleLlmStream forwards lifetime disposal signal to in-flight streams a
   assert.equal(disabled.finish.kind, 'error')
 })
 
-test('agent/pre-step offloads images already seen before the last assistant message and keeps newer tool images live', async (t) => {
+test('agent/pre-step only offloads prior completed-turn images on step 1 and keeps mid-turn images live', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-images-mid-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const events = [
     { type: 'user/message' },
-    { type: 'assistant/message' },
+    { type: 'assistant/message', data: {} },
     { type: 'tool/result' },
+    { type: 'assistant/message', data: { interrupted: true } },
   ]
   const messages = new Map([
     [events[0], { content: [{ type: 'image', attachment: { attachmentId: 'seen' } }] }],
     [events[1], { content: [{ type: 'text', text: 'checking screenshot' }] }],
     [events[2], { content: [{ type: 'image', attachment: { attachmentId: 'unseen' } }] }],
+    [events[3], { content: [{ type: 'text', text: 'interrupted reply' }] }],
   ])
   const appended = []
   let flushes = 0
   const session = {
-    surface: { nodes: [0, 1, 2] },
+    seq: 4,
+    surface: { nodes: [0, 1, 2, 3] },
     eventAt: seq => events[seq],
     deriveEventMessage: event => messages.get(event),
     append: (type, data) => appended.push({ type, data }),
   }
   assert.equal(lastAssistantSeq(session), 1)
   assert.equal(lastAssistantSeq({ surface: { nodes: [0] }, eventAt: () => events[0] }), undefined)
+  assert.equal(lastAssistantSeq({ surface: { nodes: [0, 3] }, eventAt: seq => events[seq] }), undefined)
 
   const listeners = new Map()
   const ctx = {
@@ -153,9 +157,65 @@ test('agent/pre-step offloads images already seen before the last assistant mess
 
   const preStep = listeners.get('agent/pre-step')?.[0]
   assert.ok(preStep)
-  const result = await preStep({ agent: { id: 'bot-1', session }, step: 2, signal: new AbortController().signal }, async () => 'entered')
-  assert.equal(result, 'entered')
+
+  const midTurn = await preStep({ agent: { id: 'bot-1', session }, step: 2, signal: new AbortController().signal }, async () => 'entered')
+  assert.equal(midTurn, 'entered')
+  assert.equal(flushes, 0)
+  assert.deepEqual(appended, [])
+
+  const nextTurn = await preStep({ agent: { id: 'bot-1', session }, step: 1, signal: new AbortController().signal }, async () => 'entered')
+  assert.equal(nextTurn, 'entered')
   assert.equal(flushes, 1)
+  assert.deepEqual(appended, [{ type: 'image/offload', data: { targets: [{ seq: 0, imageIndexes: [0] }] } }])
+})
+
+test('agent/status idle offloads only images before the last completed assistant message', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-images-idle-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const events = [
+    { type: 'user/message' },
+    { type: 'assistant/message', data: {} },
+    { type: 'user/message' },
+  ]
+  const messages = new Map([
+    [events[0], { content: [{ type: 'image', attachment: { attachmentId: 'seen' } }] }],
+    [events[1], { content: [{ type: 'text', text: 'done' }] }],
+    [events[2], { content: [{ type: 'image', attachment: { attachmentId: 'unanswered' } }] }],
+  ])
+  const appended = []
+  const session = {
+    seq: 3,
+    surface: { nodes: [0, 1, 2] },
+    eventAt: seq => events[seq],
+    deriveEventMessage: event => messages.get(event),
+    append: (type, data) => appended.push({ type, data }),
+  }
+  const listeners = new Map()
+  const ctx = {
+    on: (name, fn) => {
+      listeners.set(name, [...(listeners.get(name) ?? []), fn])
+      return () => {}
+    },
+    sessions: {
+      messageProjections: [{ type: 'image/offload' }],
+      flush: async () => {},
+    },
+    llm: {},
+  }
+  const rt = {
+    ctx,
+    config: {},
+    home,
+    warn: () => {},
+    isBotSession: id => id === 'bot-1',
+    readOnly: () => undefined,
+  }
+  imagesInstall(rt)
+
+  const onStatus = listeners.get('agent/status')?.[0]
+  assert.ok(onStatus)
+  onStatus({ agent: { id: 'bot-1', session }, status: 'idle' })
+  await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(appended, [{ type: 'image/offload', data: { targets: [{ seq: 0, imageIndexes: [0] }] } }])
 })
 

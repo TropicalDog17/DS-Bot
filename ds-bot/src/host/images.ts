@@ -10,7 +10,8 @@ export function lastAssistantSeq(session) {
   if (!Array.isArray(nodes)) return undefined
   for (let index = nodes.length - 1; index >= 0; index -= 1) {
     const seq = nodes[index]
-    if (session.eventAt?.(seq)?.type === 'assistant/message') return seq
+    const event = session.eventAt?.(seq)
+    if (event?.type === 'assistant/message' && event.data?.interrupted !== true) return seq
   }
   return undefined
 }
@@ -213,8 +214,8 @@ export function install(rt) {
   }
 
   ctx.on('agent/pre-step', async (payload, next) => {
-    const { agent, signal } = payload
-    if (agent?.session && rt.isBotSession(agent.id) && rt.readOnly() === undefined && !signal?.aborted) {
+    const { agent, step, signal } = payload
+    if (step === 1 && agent?.session && rt.isBotSession(agent.id) && rt.readOnly() === undefined && !signal?.aborted) {
       try {
         await offloadSeenImages(agent.session, lastAssistantSeq(agent.session))
       } catch (error) {
@@ -226,7 +227,8 @@ export function install(rt) {
 
   ctx.on('agent/status', ({ agent, status }) => {
     if (status !== 'idle' || !agent?.session || !rt.isBotSession(agent.id) || rt.readOnly() !== undefined) return
-    const beforeSeq = agent.session.seq
+    const beforeSeq = lastAssistantSeq(agent.session)
+    if (beforeSeq === undefined) return
     setImmediate(() => {
       void offloadSeenImages(agent.session, beforeSeq).catch((error) => {
         rt.warn('ds-bot: old images for %s not offloaded: %s', agent.id, error)
