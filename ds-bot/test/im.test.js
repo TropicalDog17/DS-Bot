@@ -2125,3 +2125,93 @@ test('learning skill and AGENTS.md proposals forward to IM with Approve/Decline 
   assert.deepEqual(calls[1], { endpoint: 'learning-revise', body: { id: 'prop-agents-1', note: 'also mention lint' } })
   assert.ok(s.fake.sent.some(entry => /Revision requested\./.test(entry.text)))
 })
+
+const FORUM = { key: '-100', kind: 'group', title: 'Trop', forum: true }
+const inTopic = (thread) => ({ ...FORUM, key: `-100#${thread}` })
+async function forumStart(t) {
+  const s = await start({ adapter: fakeAdapter({ topics: true }) })
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  return { s, conn }
+}
+
+test('a forum group binds to the account\'s Bot and talks in a home topic of its own', async (t) => {
+  const { s, conn } = await forumStart(t)
+  await gm(s, 'u1', '/start', { chat: FORUM })
+  await s.flush()
+  const chat = s.rt.state.im.connections[conn.id].chats['-100']
+  assert.deepEqual([chat.forum, chat.target], [true, { botId: 'a' }])
+  assert.deepEqual(s.fake.topicCalls, [['create', '-100', 'Chief']])
+  assert.deepEqual(s.fake.sent.map(sent => sent.chat.key), ['-100#100'])
+  assert.match(s.fake.sent[0].text, /talk to Chief in this topic/)
+
+  await gm(s, 'u1', 'status?', { chat: inTopic(100), mentioned: false })
+  assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text], ['a', 'status?'])
+  s.imTurn('a')
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'all green' }] } })
+  await s.flush()
+  assert.deepEqual([s.fake.sent.at(-1).chat.key, s.fake.sent.at(-1).text], ['-100#100', 'all green'])
+
+  const prompts = s.prompts.length
+  await gm(s, 'u1', 'chatter elsewhere', { chat: inTopic(9558), mentioned: false })
+  await gm(s, 'u1', 'chatter in General', { chat: FORUM, mentioned: false })
+  assert.equal(s.prompts.length, prompts, 'other topics need a mention')
+  await gm(s, 'u1', 'hey bot', { chat: inTopic(9558) })
+  assert.equal(s.prompts.length, prompts + 1)
+})
+
+test('board pushes go to one forum topic per project instead of the direct chat', async (t) => {
+  const { s } = await forumStart(t)
+  await dm(s, 'u1', 'hi')
+  await gm(s, 'u1', '/start', { chat: FORUM })
+  await s.flush()
+  const cards = { c_1: { title: 'Fix CI', project: 'IAM', open: true }, c_2: { title: 'OTP mail', project: 'iam', open: true }, c_3: { title: 'Loose end', open: true } }
+  s.rt.cardInfo = cardId => cards[cardId]
+  const before = s.fake.sent.length
+  for (const cardId of ['c_1', 'c_2', 'c_3']) assert.equal(await s.rt.imPush({ text: `Writer · ${cardId}: asks`, cardId, botId: 'b' }), 1)
+  assert.equal(await s.rt.imPush({ text: 'Morning digest' }), 1)
+  await s.flush()
+  assert.deepEqual(s.fake.sent.slice(before).map(sent => sent.chat.key), ['-100#101', '-100#101', '-100#100', '-100#100'])
+  assert.deepEqual(s.fake.topicCalls, [['create', '-100', 'Chief'], ['create', '-100', 'IAM']])
+
+  const notes = []
+  s.rt.cardNote = async (note) => { notes.push(note); return true }
+  await gm(s, 'u1', 'yes, ship it', { chat: inTopic(101), mentioned: false, replyTo: before + 2 })
+  assert.deepEqual(notes.map(note => [note.cardId, note.text]), [['c_2', 'yes, ship it']])
+
+  await gm(s, 'u1', 'how is IAM going?', { chat: inTopic(101), mentioned: false })
+  assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text], ['a', '[Written in the chat\'s topic for project IAM] how is IAM going?'])
+})
+
+test('a card thread answering a forum message speaks in its project\'s topic, labelled with the card', async (t) => {
+  const { s } = await forumStart(t)
+  await gm(s, 'u1', '/start', { chat: FORUM })
+  await s.flush()
+  s.rt.cardInfo = () => ({ title: 'Fix CI', key: 'IAM-7', project: 'IAM', open: true })
+  await s.rt.imPush({ text: 'Writer · IAM-7: asks', cardId: 'c_1', botId: 'b' })
+  await s.flush()
+  const pushed = s.fake.sent.length
+  s.rt.cardNote = async () => false
+  s.rt.cardSession = (botId, cardId) => (botId === 'b' && cardId === 'c_1' ? 'ct-1' : undefined)
+  s.rt.cardOfSession = sessionId => (sessionId === 'ct-1' ? 'c_1' : undefined)
+  s.rt.chatOwners.set('ct-1', 'b')
+  await gm(s, 'u1', 'go ahead', { chat: inTopic(101), mentioned: false, replyTo: pushed })
+  assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text], ['ct-1', 'go ahead'])
+  s.imTurn('ct-1')
+  s.emitEvent('ct-1', 'assistant/message', { message: { content: [{ type: 'text', text: 'on it' }] } })
+  await s.flush()
+  assert.deepEqual([s.fake.sent.at(-1).chat.key, s.fake.sent.at(-1).text], ['-100#101', '**Writer · IAM-7**: on it'])
+})
+
+test('a deleted topic is forgotten and the next line makes a new one', async (t) => {
+  const { s } = await forumStart(t)
+  await gm(s, 'u1', '/start', { chat: FORUM })
+  await s.flush()
+  s.fake.handlers.onTopicGone('-100#100')
+  await s.rt.imPush({ text: 'Morning digest' })
+  await s.flush()
+  assert.deepEqual(s.fake.topicCalls.map(call => call[0]), ['create', 'create'])
+  assert.equal(s.fake.sent.at(-1).chat.key, '-100#101')
+})

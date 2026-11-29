@@ -6,7 +6,9 @@ import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { adapters } from '../src/host/im/platforms/index.ts'
 
-export const fakeAdapter = ({ buttons = true, fileLimit } = {}) => {
+export const fakeAdapter = ({ buttons = true, fileLimit, topics = false } = {}) => {
+  const topicCalls = []
+  let nextThread = 100
   const sent = []
   const files = []
   const edited = []
@@ -45,11 +47,17 @@ export const fakeAdapter = ({ buttons = true, fileLimit } = {}) => {
         }),
         edit: async (chat, messageId, body) => { edited.push({ chat, messageId, ...body }) },
         typing: async (chat) => { typed.push(chat) },
+        ...(topics ? {
+          topics: {
+            create: async (base, name) => { topicCalls.push(['create', base, name]); return nextThread++ },
+          },
+        } : {}),
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
       }
     },
   }
   adapter.fails = fails
+  adapter.topicCalls = topicCalls
   adapter.buttons = buttons
   return adapter
 }
