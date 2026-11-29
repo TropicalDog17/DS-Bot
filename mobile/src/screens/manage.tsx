@@ -13,6 +13,7 @@ import { ComputersCtx } from '../nav/computers.ts'
 import * as ImagePicker from 'expo-image-picker'
 import { useTeam } from '../team/context.tsx'
 import { memorySummaryText } from '../team/memory.ts'
+import { useAppActive } from '../ui/app-active.ts'
 import { t, timeLabel, weekdayShort } from '../ui/i18n.ts'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, GearIcon } from '../ui/icons.tsx'
 import { Avatar, COLOR_PAINT, RoomAvatar } from '../ui/marks.tsx'
@@ -1137,6 +1138,7 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
   const { p, dark } = useTheme()
   const { team, call } = useTeam()
   const focused = useIsFocused()
+  const active = useAppActive()
   const [frame, setFrame] = useState<BrowserFrame | null>(null)
   const [error, setError] = useState<string | null>(null)
   const hold = (team as { browserHolds?: Record<string, { by?: string; reason?: string; note?: string; callId?: string }> } | null)?.browserHolds?.[bot.id]
@@ -1145,11 +1147,11 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
       (f: { code?: string; message?: string }) => setError(f?.code === 'bot/not-found' ? t('This Bot has no open browser') : f?.message ?? String(f)))
   }, [call, bot.id])
   useEffect(() => {
-    if (!focused) return
+    if (!focused || !active) return
     refresh()
     const timer = setInterval(refresh, 2000)
     return () => clearInterval(timer)
-  }, [focused, refresh])
+  }, [focused, active, refresh])
   const act = (endpoint: string, payload: Record<string, unknown>) => void call(endpoint, payload).catch(() => {}).then(refresh)
   return (
     <Screen title={t('Browser')}>

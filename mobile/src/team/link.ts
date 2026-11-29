@@ -32,7 +32,7 @@ const photoCache = new Map<string, string>()
 const photoFetching = new Set<string>()
 
 export interface Hello { api: number | null; capabilities: string[]; boot: string; seq: number }
-export type FeedHandler = (event: string, data: any) => void
+export type FeedHandler = (event: string, data: any, boot: string) => void
 
 export function rejected(error: unknown): boolean {
   const code = (error as { code?: unknown })?.code
@@ -160,6 +160,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity) {
     let failStreak = 0
     let activeClient: RpcClient | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
+    let foreground = AppState.currentState !== 'background' && AppState.currentState !== 'inactive'
     revision.current = -1
     writes.current = []
     liveKey.current = undefined
@@ -196,7 +197,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity) {
         reading = false
         if (!stopped && clientRef.current === client) {
           if (again) { again = false; void poll() }
-          else later(() => void poll(), POLL_MS)
+          else if (foreground) later(() => void poll(), POLL_MS)
         } else {
           again = false
         }
@@ -238,7 +239,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity) {
           if (stopped || clientRef.current !== client) return
           if (event === 'notice' && !noticeCursor.acceptLive(helloResult.boot, data)) return
           if (event === 'revision' || event === 'live') void poll()
-          for (const handler of feedHandlers.current) handler(event, data)
+          for (const handler of feedHandlers.current) handler(event, data, helloResult.boot)
         })
         void callBot(client, 'notices', { boot: helloResult.boot, since }).then(answer => {
           if (stopped || clientRef.current !== client) return
@@ -247,7 +248,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity) {
           else {
             if (replay.length > 0) void poll()
             for (const entry of replay) {
-              for (const handler of feedHandlers.current) handler('notice', entry)
+              for (const handler of feedHandlers.current) handler('notice', entry, helloResult.boot)
             }
           }
         }).catch(() => {})
@@ -270,8 +271,12 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity) {
       }
     }
     void connect()
-    const foreground = AppState.addEventListener('change', status => {
-      if (status !== 'active') { clearTimeout(timer); return }
+    const appState = AppState.addEventListener('change', status => {
+      foreground = status === 'active'
+      if (!foreground) {
+        if (clientRef.current !== undefined) clearTimeout(timer)
+        return
+      }
       failStreak = 0
       const client = clientRef.current
       if (client === undefined) { clearTimeout(timer); void connect(); return }
@@ -283,7 +288,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity) {
     return () => {
       stopped = true
       clearTimeout(timer)
-      foreground.remove()
+      appState.remove()
       void activeClient?.close()
       if (clientRef.current === activeClient) clientRef.current = undefined
     }

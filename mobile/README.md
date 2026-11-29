@@ -4,6 +4,18 @@ The DS Bot app for iOS and Android. It controls the Bot team that runs on your c
 
 Pair the app with your computer by scanning the QR code in DS Bot's Settings → Phone. The encrypted link to the computer is in [../link](../link); run `npm ci` there too before you build.
 
+## Android background notifications
+
+After pairing, enable **Background notifications** under **Settings → Phone** and allow
+notifications when Android asks. When you leave the app with Home, a **Computer connection**
+notification shows that DS Bot is listening for updates. New Bot replies and requests that
+need you produce a local notification. Tap it to open the conversation.
+
+The background connection ends if you remove DS Bot from Recents, force-stop the app, or
+turn the switch off. On Android 15 and newer, Android also limits how long a
+[`dataSync` foreground service](https://developer.android.com/develop/background-work/services/fgs/timeout)
+can run in the background. Opening DS Bot again resets the Android time limit.
+
 ## Run
 
 Needs Node 22 or later. iOS needs Xcode on macOS; Android needs the Android SDK and an emulator or a device. Expo Go is not supported, because the app will use native modules.

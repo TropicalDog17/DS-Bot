@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ActivityIndicator, Dimensions, FlatList, KeyboardAvoidingView, Linking, Modal, Pressable, StyleSheet, Text, View, ScrollView, type ListRenderItem } from 'react-native'
+import { ActivityIndicator, AppState, Dimensions, FlatList, KeyboardAvoidingView, Linking, Modal, Pressable, StyleSheet, Text, View, ScrollView, type ListRenderItem } from 'react-native'
 import { useIsFocused, useNavigation } from '@react-navigation/native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as Haptics from 'expo-haptics'
@@ -123,6 +123,7 @@ export function ChatView({ bot, room, header, onMissing }: { bot?: Bot; room?: R
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [awayFromLatest, setAwayFromLatest] = useState(() => (scrollOffsets.get(chatKey) ?? 0) > 600)
   const [unreadBelow, setUnreadBelow] = useState(0)
+  const [foreground, setForeground] = useState(() => AppState.currentState !== 'background' && AppState.currentState !== 'inactive')
   // Each poll loop owns a generation number; a chat switch bumps it so stale
   // loops and in-flight refreshes stop writing instead of fighting the new chat.
   const generation = useRef(0)
@@ -200,12 +201,25 @@ export function ChatView({ bot, room, header, onMissing }: { bot?: Bot; room?: R
     setAwayFromLatest(saved > 600)
     setUnreadBelow(0)
     let timer: ReturnType<typeof setTimeout> | undefined
+    let active = AppState.currentState !== 'background' && AppState.currentState !== 'inactive'
     const loop = async () => {
       await refresh(gen)
-      if (generation.current === gen) timer = setTimeout(() => void loop(), POLL_MS)
+      if (generation.current !== gen || !active) return
+      clearTimeout(timer)
+      timer = setTimeout(() => void loop(), POLL_MS)
     }
+    const appState = AppState.addEventListener('change', status => {
+      active = status === 'active'
+      setForeground(active)
+      clearTimeout(timer)
+      if (active) void loop()
+    })
     void loop()
-    return () => { clearTimeout(timer); if (generation.current === gen) generation.current += 1 }
+    return () => {
+      appState.remove()
+      clearTimeout(timer)
+      if (generation.current === gen) generation.current += 1
+    }
   }, [refresh, chatKey])
 
   // Track newly appended messages while scrolled up reading history.
@@ -310,10 +324,10 @@ export function ChatView({ bot, room, header, onMissing }: { bot?: Bot; room?: R
     return max
   }, [bot?.lastAt, room?.lastAt, page?.items])
   useEffect(() => {
-    if (isFocused && hostId !== '' && id !== '' && (bot !== undefined || room !== undefined) && latestAt > 0) {
+    if (foreground && isFocused && hostId !== '' && id !== '' && (bot !== undefined || room !== undefined) && latestAt > 0) {
       void markSeen(hostId, id, latestAt)
     }
-  }, [isFocused, hostId, id, bot !== undefined, room !== undefined, latestAt])
+  }, [foreground, isFocused, hostId, id, bot !== undefined, room !== undefined, latestAt])
   // Back online after a drop or opening a chat: read what was missed and reconcile team pending state.
   useEffect(() => { refreshTeam?.() }, [refreshTeam, chatKey])
   const wasOnline = useRef(online)
@@ -334,7 +348,7 @@ export function ChatView({ bot, room, header, onMissing }: { bot?: Bot; room?: R
           setPageState(prev => prev.key !== chatKey || prev.page === null || prev.page.items.some(it => it.seq !== undefined && it.seq === item.seq)
             ? prev
             : { ...prev, page: { ...prev.page, items: [...prev.page.items, item] } })
-          if (focusedRef.current && hostId !== '' && id !== '' && typeof item.time === 'number' && Number.isFinite(item.time) && item.time > 0) {
+          if (AppState.currentState === 'active' && focusedRef.current && hostId !== '' && id !== '' && typeof item.time === 'number' && Number.isFinite(item.time) && item.time > 0) {
             void markSeen(hostId, id, item.time)
           }
         }
