@@ -9,12 +9,14 @@ import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.ts'
 import { createReplyOrigin } from '../reply-origin.ts'
 import { createImOutbox } from './outbox.ts'
 import { adapters } from './platforms/index.ts'
+import { splitTopicKey, topicKey } from './topics.ts'
 
 const RECONCILE_MS = 15_000
 const RUNTIME_SAVE_MS = 400
 const TYPING_MS = 4_000
 const NUMBERS = /^\s*\d+(\s+\d+)*\s*$/
 const PUSHED_MAX = 200
+const CARD_TOPICS_MAX = 300
 
 const secretField = key => key.replace(/[A-Z]/g, char => `_${char}`).toUpperCase()
 
@@ -40,6 +42,7 @@ export function install(rt) {
         unbound: 'This IM bot is not bound to a Bot yet; pick one in DS Bot Settings → IM.',
         unboundGroup: 'This group is not bound yet; pick a group or a Bot for it in DS Bot Settings → IM.',
         connected: `Connected — you can talk to ${values.target} now.`,
+        connectedForum: `Connected — talk to ${values.target} in this topic. Each board card gets a topic of its own; write there to reach the card.`,
         stopped: 'Stopped.',
         idle: 'Nothing is running.',
         stale: 'This card was already answered.',
@@ -229,6 +232,7 @@ export function install(rt) {
         runtime: data?.runtime !== null && typeof data?.runtime === 'object' ? data.runtime : {},
         cards: data?.cards !== null && typeof data?.cards === 'object' ? data.cards : {},
         pushed: data?.pushed !== null && typeof data?.pushed === 'object' ? data.pushed : {},
+        topics: data?.topics !== null && typeof data?.topics === 'object' ? data.topics : {},
       },
       timer: undefined,
     }
@@ -395,11 +399,13 @@ export function install(rt) {
     }
     return out
   }
+  // A topic of a forum chat shares the chat's record, binding and pairing.
+  const chatOf = (conn, chatKey) => conn?.chats?.[chatKey] ?? conn?.chats?.[splitTopicKey(chatKey).base]
 
   const paired = (conn, senderId) => (conn.paired ?? []).some(entry => entry.id === senderId)
 
   const bindingOf = (conn, chatKey) => {
-    const chat = conn?.chats?.[chatKey]
+    const chat = chatOf(conn, chatKey)
     if (chat === undefined) return undefined
     const target = chat.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
     if (target?.botId !== undefined && rt.botOf(target.botId) !== undefined) return `bot:${target.botId}`
@@ -408,7 +414,7 @@ export function install(rt) {
   }
   const chatOfBot = botId => rt.botOf(botId) === undefined ? undefined : rt.chatOf(botId)
   const origin = createReplyOrigin({
-    connections, runners, paired, bindingOf, chatOfBot,
+    connections, runners, paired, bindingOf, chatOfBot, chatOf,
     savedCarries: create => create ? (state.imReplyOrigins ??= {}) : state.imReplyOrigins,
     save: () => rt.save({ required: true }),
     warn: rt.warn,
@@ -422,17 +428,156 @@ export function install(rt) {
 
   const enqueue = (conn, chatKey, job) => outbox.enqueue(conn.id, chatKey, job)
 
-  const mainDirectTargets = (conn) => {
+  const mainBotId = () => {
     const main = rt.state.mainBotIds?.[0]
-    if (main === undefined || rt.botOf(main) === undefined) return []
-    return targetsOf(conn)
-      .filter(({ chat, target }) => chat.kind === 'direct' && target?.botId === main)
-      .map(({ chatKey, chat }) => ({ conn, chatKey, chat }))
+    return main !== undefined && rt.botOf(main) !== undefined ? main : undefined
   }
-  const cardTargets = (conn, sessionId, { allowFallback = true } = {}) => {
+  const isForum = chat => chat?.kind === 'group' && chat.forum === true
+
+  // Forum topics: the chat's own Bot talks in a home topic, and each board card gets a
+  // topic of its own. The ids live in the runtime file, by chat and by card.
+  const topicApi = conn => runners.get(conn.id)?.handle?.topics
+  const topicsOf = async (conn, base) => {
+    const data = (await runtimeOf(conn.id)).data
+    return data.topics[base] ??= { cards: {} }
+  }
+  const knownTopics = (conn, base) => runtimes.get(conn.id)?.data.topics[base]
+  const cardOfTopic = (conn, chatKey) => {
+    const { base, thread } = splitTopicKey(chatKey)
+    if (thread === undefined) return undefined
+    const found = Object.entries(knownTopics(conn, base)?.cards ?? {}).find(([, topic]: [string, any]) => topic.thread === thread)
+    return found === undefined ? undefined : { cardId: found[0], botId: (found[1] as any).botId }
+  }
+  const isOwnTopic = (conn, chatKey) => {
+    const { base, thread } = splitTopicKey(chatKey)
+    return thread !== undefined && (knownTopics(conn, base)?.home === thread || cardOfTopic(conn, chatKey) !== undefined)
+  }
+  const creatingTopics = new Map<string, Promise<string>>()
+  const onceTopic = (key, make: () => Promise<string>) => {
+    const held = creatingTopics.get(key)
+    if (held !== undefined) return held
+    const made = make().finally(() => creatingTopics.delete(key))
+    creatingTopics.set(key, made)
+    return made
+  }
+  const homeTopic = (conn, base) => onceTopic(`${conn.id}\u0000${base}\u0000`, async () => {
+    const topics = await topicsOf(conn, base)
+    if (topics.home !== undefined) return topicKey(base, topics.home)
+    const api = topicApi(conn)
+    if (api === undefined) return base
+    const chat = conn.chats?.[base]
+    const name = targetName(conn, chat === undefined ? undefined : resolveTarget(conn, chat)) ?? 'DS Bot'
+    try {
+      topics.home = await api.create(base, name)
+      scheduleWrite(conn.id)
+      return topicKey(base, topics.home)
+    } catch (error) {
+      rt.warn('ds-bot: im home topic not created: %s', rt.redactSecrets(reasonOf(error)))
+      return base
+    }
+  })
+  const cardTopicName = (cardId) => {
+    const info = rt.cardInfo?.(cardId)
+    return [info?.key ?? cardId, info?.title].filter(Boolean).join(' · ')
+  }
+  const pruneCardTopics = (topics) => {
+    const ids = Object.keys(topics.cards)
+    if (ids.length <= CARD_TOPICS_MAX) return
+    const oldest = ids.filter(id => topics.cards[id].closed === true).sort((a, b) => topics.cards[a].at - topics.cards[b].at)
+    for (const id of oldest.slice(0, ids.length - CARD_TOPICS_MAX)) delete topics.cards[id]
+  }
+  const cardTopic = (conn, base, cardId, botId?) => onceTopic(`${conn.id}\u0000${base}\u0000${cardId}`, async () => {
+    const topics = await topicsOf(conn, base)
+    const api = topicApi(conn)
+    const known = topics.cards[cardId]
+    if (known !== undefined) {
+      if (botId !== undefined && known.botId !== botId) {
+        known.botId = botId
+        scheduleWrite(conn.id)
+      }
+      if (known.closed === true && api !== undefined && rt.cardInfo?.(cardId)?.open !== false) {
+        await api.reopen(base, known.thread).catch(error => rt.warn('ds-bot: im topic not reopened: %s', rt.redactSecrets(reasonOf(error))))
+        known.closed = false
+        scheduleWrite(conn.id)
+      }
+      return topicKey(base, known.thread)
+    }
+    if (api === undefined) return base
+    try {
+      const thread = await api.create(base, cardTopicName(cardId))
+      topics.cards[cardId] = { thread, ...(botId === undefined ? {} : { botId }), at: Date.now() }
+      pruneCardTopics(topics)
+      scheduleWrite(conn.id)
+      return topicKey(base, thread)
+    } catch (error) {
+      rt.warn('ds-bot: im card topic not created: %s', rt.redactSecrets(reasonOf(error)))
+      return homeTopic(conn, base)
+    }
+  })
+  const forgetTopic = (conn, chatKey) => {
+    const { base, thread } = splitTopicKey(chatKey)
+    const topics = knownTopics(conn, base)
+    if (topics === undefined || thread === undefined) return
+    if (topics.home === thread) delete topics.home
+    for (const [cardId, topic] of Object.entries(topics.cards) as [string, any][]) if (topic.thread === thread) delete topics.cards[cardId]
+    scheduleWrite(conn.id)
+  }
+  // Card topics follow their card: closed when it is finished, open again when it is not.
+  const sweepTopics = async () => {
+    for (const conn of Object.values(connections())) {
+      const api = topicApi(conn)
+      const data = runtimes.get(conn.id)?.data
+      if (api === undefined || data === undefined) continue
+      for (const [base, topics] of Object.entries(data.topics) as [string, any][]) {
+        for (const [cardId, topic] of Object.entries(topics.cards ?? {}) as [string, any][]) {
+          const open = rt.cardInfo?.(cardId)?.open
+          if (open === undefined || open === (topic.closed !== true)) continue
+          try {
+            await (open ? api.reopen : api.close)(base, topic.thread)
+            topic.closed = !open
+            scheduleWrite(conn.id)
+          } catch (error) {
+            rt.warn('ds-bot: im card topic not updated: %s', rt.redactSecrets(reasonOf(error)))
+          }
+        }
+      }
+    }
+  }
+
+  // Where the Main Bot's own lines go without a message of the user's to answer: its
+  // forum chats when it has one (a card's line to that card's topic), else its direct chats.
+  const homeTargets = async (conn, { cardId, botId }: { cardId?: string; botId?: string } = {}) => {
+    const main = mainBotId()
+    if (main === undefined) return []
+    const own = targetsOf(conn).filter(({ target }) => target?.botId === main)
+    const forums = own.filter(({ chat }) => isForum(chat))
+    if (forums.length === 0) {
+      return own.filter(({ chat }) => chat.kind === 'direct').map(({ chatKey, chat }) => ({ conn, chatKey, chat }))
+    }
+    const out = []
+    for (const { chatKey, chat } of forums) {
+      const key = cardId === undefined ? await homeTopic(conn, chatKey) : await cardTopic(conn, chatKey, cardId, botId)
+      out.push({ conn, chatKey: key, chat })
+    }
+    return out
+  }
+  // A card's lines that answer a message from a forum chat go to the card's topic.
+  const placeOf = async (conn, chatKey, sessionId) => {
+    const cardId = sessionId === undefined ? undefined : rt.cardOfSession?.(sessionId)
+    const chat = chatOf(conn, chatKey)
+    if (cardId === undefined || !isForum(chat)) return chatKey
+    const botId = rt.chatOwners.get(sessionId)
+    return cardTopic(conn, splitTopicKey(chatKey).base, cardId, botId)
+  }
+  const cardTargets = async (conn, sessionId, { allowFallback = true } = {}) => {
     const reply = sessionId === undefined ? undefined : origin.deliveryOf(sessionId)
-    if (reply !== undefined) return reply.conn.id === conn.id ? [reply] : []
-    return allowFallback ? mainDirectTargets(conn) : []
+    if (reply !== undefined) {
+      if (reply.conn.id !== conn.id) return []
+      return [{ ...reply, chatKey: await placeOf(conn, reply.chatKey, sessionId) }]
+    }
+    if (!allowFallback) return []
+    const cardId = sessionId === undefined ? undefined : rt.cardOfSession?.(sessionId)
+    return homeTargets(conn, cardId === undefined ? {} : { cardId, botId: rt.chatOwners.get(sessionId) })
   }
 
   const rememberPush = async (id, messageId, entry) => {
@@ -479,8 +624,8 @@ export function install(rt) {
     let sent = 0
     for (const conn of Object.values(connections())) {
       if (!runners.has(conn.id)) continue
-      const targets = mainDirectTargets(conn)
-      if (targets.length === 0) continue
+      const targets = await homeTargets(conn, cardId === undefined ? {} : { cardId, botId })
+      if (targets.length === 0 || !runners.has(conn.id)) continue
       if (cardKey !== undefined && choices !== undefined) {
         const data = await cardsOf(conn.id)
         if (!runners.has(conn.id)) continue
@@ -537,6 +682,12 @@ export function install(rt) {
     if (msg.replyTo === undefined || msg.replyTo === null || typeof msg.text !== 'string' || msg.text === '') return false
     const pushed = (await runtimeOf(conn.id)).data.pushed[String(msg.replyTo)]
     if (pushed === undefined) return false
+    return noteOnCard(conn, msg, body, pushed)
+  }
+  // The user's words about a card: a note on the card, else its thread; a pushed card
+  // with neither comes back to the caller for the Main Bot.
+  const noteOnCard = async (conn, msg, body, pushed) => {
+    if (typeof msg.text !== 'string' || msg.text === '') return false
     forgetRecentPush(conn.id, msg.chat.key, pushed.cardId)
     const requestId = `im:${conn.platform}:${randomUUID()}`
     origin.rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
@@ -715,14 +866,18 @@ export function install(rt) {
       return
     }
     conn.chats ??= {}
-    if (msg.chat.kind === 'group' && !msg.mentioned) return
-    if (conn.chats[msg.chat.key] === undefined) {
-      conn.chats[msg.chat.key] = { kind: msg.chat.kind, title: msg.chat.title, at: Date.now() }
-      await rt.save()
-    }
+    await runtimeOf(conn.id)
+    const base = splitTopicKey(msg.chat.key).base
+    if (msg.chat.kind === 'group' && !msg.mentioned && !(isForum(conn.chats[base]) && isOwnTopic(conn, msg.chat.key))) return
+    const joined = await recordChat(conn, base, msg.chat)
     const body = String(msg.text ?? '').trim()
-    const chat = conn.chats[msg.chat.key]
+    const chat = conn.chats[base]
     const target = resolveTarget(conn, chat)
+    if (joined && isForum(chat) && target !== undefined) {
+      const home = await homeTopic(conn, base)
+      await sendTo(conn, home, { key: home, kind: chat.kind, title: chat.title }, text('connectedForum', { target: targetName(conn, target) }))
+      if (/^\/start(?:@\S+)?\s*$/.test(body)) return
+    }
     if (/^\/start(?:@\S+)?\s*$/.test(body)) {
       const name = target === undefined ? undefined : targetName(conn, target)
       await sendText(conn, msg.chat, name === undefined ? text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound') : text('greeting', { name }))
@@ -738,39 +893,11 @@ export function install(rt) {
       return
     }
     if (await replyToLearning(conn, msg, body)) return
-    const aboutCard = await replyToPush(conn, msg, body)
+    const topicCard = cardOfTopic(conn, msg.chat.key)
+    if (topicCard !== undefined && await answerByNumber(conn, msg, body)) return
+    const aboutCard = topicCard !== undefined ? await noteOnCard(conn, msg, body, topicCard) : await replyToPush(conn, msg, body)
     if (aboutCard === true) return
-    if (NUMBERS.test(body)) {
-      const picked = body.trim().split(/\s+/).map(Number)
-      const held = newestOpenCard(conn, msg.chat.key)
-      if (held !== undefined && held.cardKey.startsWith('q:')) {
-        const found = questionById(held.cardKey.slice(2))
-        if (found !== undefined) {
-          const options = found.question.options ?? []
-          const inRange = picked.length > 0 && (found.question.multiSelect === true || picked.length === 1)
-            && picked.every(index => options[index - 1] !== undefined)
-          if (inRange) {
-            const answered = await answerQuestionCard(conn, msg.chat, held.cardKey, picked.map(index => options[index - 1].label), msg.sender.id)
-            if (answered !== false) return
-          }
-        }
-      } else if (held !== undefined && held.cardKey.startsWith('a:')
-        && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
-        && rt.approvalsView().some(entry => `a:${entry.id}` === held.cardKey)) {
-        const answered = await answerApprovalCard(conn, msg.chat, held.cardKey, picked[0] === 1 ? 'allow' : 'reject')
-        if (answered === 'answered') origin.claimChat(conn, msg.chat, msg.sender.id)
-        if (answered !== false) return
-      } else if (held !== undefined && held.cardKey.startsWith('b:')
-        && picked.length === 1 && held.entry.options?.[picked[0] - 1] !== undefined) {
-        const answered = await answerBoardAsk(conn, msg.chat, held.cardKey, held.entry.options[picked[0] - 1], msg.sender.id)
-        if (answered !== false) return
-      } else if (held !== undefined && held.cardKey.startsWith('l:')
-        && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
-        && learningProposals().some(entry => `l:${entry.id}` === held.cardKey)) {
-        const answered = await answerLearningCard(conn, msg.chat, held.cardKey, picked[0] === 1)
-        if (answered !== false) return
-      }
-    }
+    if (topicCard === undefined && await answerByNumber(conn, msg, body)) return
     if (target === undefined) {
       await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
       return
@@ -809,6 +936,55 @@ export function install(rt) {
     const requestId = `im:${conn.platform}:${randomUUID()}`
     origin.rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
     await rt.dispatch.sendUser({ sessionId, content, requestId })
+  }
+
+  const recordChat = async (conn, base, seen) => {
+    const held = conn.chats[base]
+    const forum = seen.forum === true ? { forum: true } : {}
+    if (held === undefined) {
+      conn.chats[base] = { kind: seen.kind, title: seen.title, at: Date.now(), ...forum, ...(seen.forum === true && conn.botId !== undefined ? { target: { botId: conn.botId } } : {}) }
+      await rt.save()
+      return true
+    }
+    if (seen.forum === true && held.forum !== true) {
+      held.forum = true
+      if (held.target === undefined && conn.botId !== undefined) held.target = { botId: conn.botId }
+      await rt.save()
+      return true
+    }
+    return false
+  }
+
+  const answerByNumber = async (conn, msg, body) => {
+    if (!NUMBERS.test(body)) return false
+    const picked = body.trim().split(/\s+/).map(Number)
+    const held = newestOpenCard(conn, msg.chat.key)
+    if (held !== undefined && held.cardKey.startsWith('q:')) {
+      const found = questionById(held.cardKey.slice(2))
+      if (found === undefined) return false
+      const options = found.question.options ?? []
+      const inRange = picked.length > 0 && (found.question.multiSelect === true || picked.length === 1)
+        && picked.every(index => options[index - 1] !== undefined)
+      if (!inRange) return false
+      return await answerQuestionCard(conn, msg.chat, held.cardKey, picked.map(index => options[index - 1].label), msg.sender.id) !== false
+    }
+    if (held !== undefined && held.cardKey.startsWith('a:')
+      && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
+      && rt.approvalsView().some(entry => `a:${entry.id}` === held.cardKey)) {
+      const answered = await answerApprovalCard(conn, msg.chat, held.cardKey, picked[0] === 1 ? 'allow' : 'reject')
+      if (answered === 'answered') origin.claimChat(conn, msg.chat, msg.sender.id)
+      return answered !== false
+    }
+    if (held !== undefined && held.cardKey.startsWith('b:')
+      && picked.length === 1 && held.entry.options?.[picked[0] - 1] !== undefined) {
+      return await answerBoardAsk(conn, msg.chat, held.cardKey, held.entry.options[picked[0] - 1], msg.sender.id) !== false
+    }
+    if (held !== undefined && held.cardKey.startsWith('l:')
+      && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
+      && learningProposals().some(entry => `l:${entry.id}` === held.cardKey)) {
+      return await answerLearningCard(conn, msg.chat, held.cardKey, picked[0] === 1) !== false
+    }
+    return false
   }
 
   const onAction = (conn) => async (action) => {
@@ -932,7 +1108,7 @@ export function install(rt) {
         const botId = rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
-        const targets = cardTargets(conn, sessionId, { allowFallback: rt.chatOwners.has(sessionId) })
+        const targets = await cardTargets(conn, sessionId, { allowFallback: rt.chatOwners.has(sessionId) })
         if (targets.length === 0) continue
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
         await sendCard(conn, cardKey, targets, cardText.question(bot.name, question), buttons)
@@ -941,7 +1117,7 @@ export function install(rt) {
         const cardKey = `a:${entry.id}`
         const bot = rt.botOf(entry.botId)
         const sessionId = entry.roomId !== undefined ? (rt.roomOf(entry.roomId)?.sessionId ?? entry.roomId) : (entry.sessionId ?? chatOfBot(entry.botId))
-        const targets = cardTargets(conn, sessionId)
+        const targets = await cardTargets(conn, sessionId)
         if (targets.length === 0) continue
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id) : undefined
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons)
@@ -952,7 +1128,7 @@ export function install(rt) {
         for (const request of list) {
           const cardKey = `s:${request.id}`
           if (request.status !== 'pending') continue
-          const targets = cardTargets(conn, chatOfBot(botId))
+          const targets = await cardTargets(conn, chatOfBot(botId))
           if (targets.length === 0) continue
           await sendCard(conn, cardKey, targets, text('secretAsk', { bot: bot.name, name: request.name }))
         }
@@ -962,7 +1138,7 @@ export function install(rt) {
         const botId = rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
-        const targets = cardTargets(conn, sessionId, { allowFallback: rt.chatOwners.has(sessionId) })
+        const targets = await cardTargets(conn, sessionId, { allowFallback: rt.chatOwners.has(sessionId) })
         if (targets.length === 0) continue
         const form = viewCardText({ title: view.title, view: view.view })
         await sendCard(conn, cardKey, targets, `${text('viewShow', { bot: bot.name })}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}`)
@@ -970,7 +1146,7 @@ export function install(rt) {
       for (const proposal of learningProposals()) {
         const cardKey = `l:${proposal.id}`
         const bot = rt.botOf(proposal.botId)
-        const targets = mainDirectTargets(conn)
+        const targets = await homeTargets(conn)
         if (targets.length === 0) continue
         const hasButtons = imPlatform(conn.platform)?.buttons === true
         await sendCard(conn, cardKey, targets, cardText.learning(bot?.name ?? '?', proposal, hasButtons), hasButtons ? cardButtons.learning(proposal.id) : undefined)
@@ -985,7 +1161,7 @@ export function install(rt) {
     for (const entries of Object.values(data.cards) as any[][]) {
       for (const entry of entries) {
         if (entry.answer === undefined || entry.messageId === undefined || entry.edited === true) continue
-        const chat = conn.chats?.[entry.chatKey]
+        const chat = chatOf(conn, entry.chatKey)
         if (chat === undefined) continue
         entry.edited = true
         const body = entry.text !== undefined ? `${entry.text}\n— ${entry.answer}` : `(${text('answered')})`
@@ -1027,7 +1203,7 @@ export function install(rt) {
       for (const [cardKey, entries] of Object.entries(data.cards) as [string, any[]][]) {
         if (openCard(cardKey, entries)) continue
         const droppable = entries.length === 0 || entries.every(entry => entry.answer !== undefined
-          && (entry.edited === true || entry.messageId === undefined || !editable || conn.chats?.[entry.chatKey] === undefined))
+          && (entry.edited === true || entry.messageId === undefined || !editable || chatOf(conn, entry.chatKey) === undefined))
         if (droppable) {
           delete data.cards[cardKey]
           pruned = true
@@ -1077,6 +1253,10 @@ export function install(rt) {
           return current === undefined ? undefined : onAction(current)(action).catch(error => rt.warn('ds-bot: im action failed: %s', error))
         },
         onStatus: onStatus(conn.id),
+        onTopicGone: (chatKey) => {
+          const current = fresh(conn.id)
+          if (current !== undefined) forgetTopic(current, chatKey)
+        },
       })
       if (runners.get(conn.id) !== runner) {
         void Promise.resolve(handle?.stop?.()).catch(() => {})
@@ -1086,8 +1266,13 @@ export function install(rt) {
       outbox.ready(conn.id, token, handle)
       if (typeof runner.handle?.typing === 'function') {
         runner.typing = setInterval(() => {
-          for (const { chatKey, chat, target } of targetsOf(fresh(conn.id) ?? conn)) {
-            if (target !== undefined && busyOf(target)) void runner.handle.typing({ key: chat.key ?? chatKey, kind: chat.kind, title: chat.title }).catch?.(() => {})
+          const current = fresh(conn.id) ?? conn
+          for (const { chatKey, chat, target } of targetsOf(current)) {
+            if (target === undefined || !busyOf(target)) continue
+            const home = isForum(chat) ? knownTopics(current, chatKey)?.home : undefined
+            if (isForum(chat) && home === undefined) continue
+            const key = home === undefined ? chat.key ?? chatKey : topicKey(chatKey, home)
+            void runner.handle.typing({ key, kind: chat.kind, title: chat.title }).catch?.(() => {})
           }
         }, TYPING_MS)
         runner.typing.unref?.()
@@ -1266,9 +1451,10 @@ export function install(rt) {
       if (body.allow === true) {
         conn.paired = [...(conn.paired ?? []), { id: request.id, name: request.name, at: Date.now() }]
         conn.chats ??= {}
-        conn.chats[request.chatKey] ??= { kind: request.chatKind, title: request.name, at: Date.now() }
+        const base = splitTopicKey(request.chatKey).base
+        conn.chats[base] ??= { kind: request.chatKind, title: request.name, at: Date.now() }
         await rt.save()
-        const chat = conn.chats[request.chatKey]
+        const chat = conn.chats[base]
         const target = resolveTarget(conn, chat)
         const name = target === undefined ? undefined : targetName(conn, target)
         await sendTo(conn, request.chatKey, { key: request.chatKey, kind: request.chatKind, title: chat.title },
@@ -1366,6 +1552,13 @@ export function install(rt) {
     return result
   }
 
+  // A forum chat waits for the card's topic; one lane per Session keeps the lines in order.
+  const sessionLanes = new Map<string, Promise<void>>()
+  const inLane = (sessionId, job: () => Promise<void>) => {
+    const next = (sessionLanes.get(sessionId) ?? Promise.resolve()).then(job).catch(error => rt.warn('ds-bot: im line not sent: %s', error))
+    sessionLanes.set(sessionId, next)
+    void next.then(() => { if (sessionLanes.get(sessionId) === next) sessionLanes.delete(sessionId) })
+  }
   ctx.on('session/event', (session, event) => {
     origin.onEvent(session.id, event)
     const botId = rt.chatOwners.get(session.id)
@@ -1373,20 +1566,29 @@ export function install(rt) {
     const reply = origin.deliveryOf(session.id)
     if (reply === undefined) return
     const cardId = rt.cardOfSession?.(session.id)
-    const card = cardId === undefined ? '' : `${rt.botOf(botId)?.name ?? '?'} · ${cardId}`
-    const label = card === '' ? '' : `**${card}**: `
-    const chat = { key: reply.chatKey, kind: reply.chat.kind, title: reply.chat.title }
-    for (const item of rt.displayItems(session.id, [event])) {
-      if (item.kind !== 'bot' && item.kind !== 'view') continue
-      const body = label + (item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? ''))
-      enqueue(reply.conn, reply.chatKey, { chat, text: body, canSend: (reply as any).canSend })
-    }
-    if (event.type === 'deliverables/presented') {
-      for (const file of Array.isArray(event.data?.files) ? event.data.files : []) {
-        if (typeof file?.path !== 'string') continue
-        enqueue(reply.conn, reply.chatKey, { chat, canSend: (reply as any).canSend, file: { path: file.path, label, ...(card === '' ? {} : { caption: card }) } })
+    const items = rt.displayItems(session.id, [event]).filter(item => item.kind === 'bot' || item.kind === 'view')
+    const files = event.type === 'deliverables/presented' && Array.isArray(event.data?.files)
+      ? event.data.files.filter(file => typeof file?.path === 'string')
+      : []
+    if (items.length === 0 && files.length === 0) return
+    const send = (chatKey) => {
+      const inCardTopic = cardId !== undefined && cardOfTopic(reply.conn, chatKey)?.cardId === cardId
+      const card = cardId === undefined || inCardTopic ? '' : `${rt.botOf(botId)?.name ?? '?'} · ${cardId}`
+      const label = card === '' ? '' : `**${card}**: `
+      const chat = { key: chatKey, kind: reply.chat.kind, title: reply.chat.title }
+      for (const item of items) {
+        const body = label + (item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? ''))
+        enqueue(reply.conn, chatKey, { chat, text: body, canSend: (reply as any).canSend })
+      }
+      for (const file of files) {
+        enqueue(reply.conn, chatKey, { chat, canSend: (reply as any).canSend, file: { path: file.path, label, ...(card === '' ? {} : { caption: card }) } })
       }
     }
+    if (cardId === undefined || !isForum(reply.chat)) {
+      send(reply.chatKey)
+      return
+    }
+    inLane(session.id, async () => send(await placeOf(reply.conn, reply.chatKey, session.id)))
   })
 
   rt.onRoomLine((room, line) => {
@@ -1405,7 +1607,7 @@ export function install(rt) {
         const bot = rt.botOf(data.botId)
         for (const conn of Object.values(connections())) {
           if (!runners.has(conn.id)) continue
-          const targets = cardTargets(conn, sessionId)
+          const targets = await cardTargets(conn, sessionId)
           if (targets.length === 0) continue
           const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
           await sendCard(conn, `a:${data.id}`, targets, cardText.approval(bot?.name ?? '?', data), buttons)
@@ -1430,9 +1632,10 @@ export function install(rt) {
     void diffCards().then(settleGone).catch(() => {})
   })
 
-  const syncOrigins = () => {
+  const syncOrigins = async () => {
     origin.prune()
-    return sync()
+    await sync()
+    await sweepTopics()
   }
   let interval
   ctx.effect(() => {
@@ -1460,5 +1663,6 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
+  rt.imCardsChanged = () => { void sweepTopics().catch(error => rt.warn('ds-bot: im card topics not updated: %s', error)) }
   Object.assign(rt, { imView, imStatusView, imViaView: origin.viaView, imEndpoint, imPush, replyOrigin: origin })
 }

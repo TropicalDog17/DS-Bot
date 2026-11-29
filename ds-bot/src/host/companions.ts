@@ -45,11 +45,18 @@ export function notesService(rt) {
   const listeners = new Set<(...args: any[]) => void>()
   const cardNotes = new Set<(...args: any[]) => any>()
   const cardStatuses = new Set<(...args: any[]) => any>()
+  const cardInfos = new Set<(...args: any[]) => any>()
   const roomOf = roomId => typeof roomId === 'string' ? rt.roomOf(roomId) : undefined
   const open = (botId, cardId, title, roomId, mayOpen) => rt.openCardThread?.(botId, cardId, oneLine(title, 80), roomId, mayOpen)
   function cardStatus(cardId) {
     for (const status of cardStatuses) {
       const known = status(cardId)
+      if (known !== undefined) return known
+    }
+  }
+  rt.cardInfo = (cardId) => {
+    for (const read of cardInfos) {
+      const known = read(cardId)
       if (known !== undefined) return known
     }
   }
@@ -202,7 +209,9 @@ export function notesService(rt) {
         await rt.dispatch.sendNotice({ toId: botId, sessionId, role: 'wake', note: `card ${cardId} ended`, text: body, steer: true })
           .catch(error => rt.warn?.('ds-bot: could not tell the thread of %s that it ended: %s', cardId, error))
       }
-      return { closed: await rt.closeCardThread(botId, cardId) }
+      const closed = await rt.closeCardThread(botId, cardId)
+      rt.imCardsChanged?.()
+      return { closed }
     },
     // { botId, cardId?, roomId?, pane, text } -> { where } | { error }. Wakes a Bot whose
     // wait on a herdr pane is over, where it asked: the card's thread while it is open,
@@ -249,6 +258,11 @@ export function notesService(rt) {
     onCardStatus(read) {
       cardStatuses.add(read)
       return () => { cardStatuses.delete(read) }
+    },
+    // read(cardId) -> { title, key?, open } | undefined: what the IM side names a card's topic.
+    onCardInfo(read) {
+      cardInfos.add(read)
+      return () => { cardInfos.delete(read) }
     },
     // absolute path -> { name, path, text, size, truncated }: a text file for the user to read;
     // throws for a missing, binary or data file.
