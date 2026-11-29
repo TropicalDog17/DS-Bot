@@ -136,6 +136,20 @@ test('board opens a card from a Bot\'s own chat and moves it through every colum
   assert.match(await h.tool({ action: 'show' }), /Done \(latest 1 of 1\):\n- c_.* · LIFE-782 · Writer · Fix login/)
 })
 
+test('a card carries its project, named on open or taken from an earlier card\'s spelling of the title prefix', async (t) => {
+  const h = host(t)
+  await h.tool({ action: 'open', brief: 'Do it.', title: 'IAM: OTP mail', project: '  IAM ' })
+  await h.tool({ action: 'open', brief: 'Do it.', title: 'iam: Device trust' })
+  await h.tool({ action: 'open', brief: 'Do it.', title: 'Check logs: OTP SMS' })
+  assert.deepEqual(h.cards().map(card => card.project), ['IAM', 'IAM', undefined])
+  assert.match(await h.tool({ action: 'show' }), /Writer · \[IAM\] iam: Device trust/)
+  const loose = h.cards()[2].id
+  await h.tool({ action: 'update', id: loose, project: 'IAM' })
+  assert.equal(h.cards()[2].project, 'IAM')
+  await h.tool({ action: 'update', id: loose, project: '' })
+  assert.equal('project' in h.cards()[2], false)
+})
+
 test('an agent complete goes to Review, ignores fake user arguments and waits for the user to accept it', async (t) => {
   const h = host(t, { now: () => 1000 })
   await h.tool({ action: 'open', title: 'Gate the release', brief: 'Check it.' })

@@ -4,7 +4,7 @@ import { dshHomeOf } from '../host/folders.ts'
 import { textOf } from '../host/text.ts'
 import { pathOfLink } from '../host/file-view.ts'
 import { ACTIONS, BOT_STATUSES, createBoard, isOpen } from './cards.ts'
-import { NOTE_MAX, USER, isBlankNote, noteLengthError, noteText } from './card-fields.ts'
+import { NOTE_MAX, USER, isBlankNote, noteLengthError, noteText, titleOf } from './card-fields.ts'
 import { LEVELS, createLive, levelOf } from './live.ts'
 import { openBoardStore } from './store.ts'
 import { createHerdr, closedPanes, createdPane, herdrBinary, paneCreation, panesIn } from './herdr.ts'
@@ -104,6 +104,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       id: { type: 'string', description: 'Card id or ticket key; default your newest open card' },
       title: { type: 'string', description: 'open: the work in one line' },
       key: { type: 'string', description: 'Ticket key, e.g. LIFE-782' },
+      project: { type: 'string', description: 'open or update: the project the work belongs to, a short name (e.g. IAM, DS-Bot). Use the exact name other cards of that project use; the user follows each project in a place of its own. Empty clears it' },
       url: { type: 'string', description: 'Ticket URL' },
       assignee: { type: 'string', description: 'open or update: exact Bot name, or "user"; default you on open. On update it moves the card to that Bot (Main Bot or the current assignee only)' },
       brief: { type: 'string', description: 'open for another Bot: everything it needs (goal, context, limits, what done looks like); it cannot see your conversation' },
@@ -274,7 +275,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
         return { value: cards[id] }
       }
       case 'add':
-        return runUser(await store.change(data => board.user.add(data.cards, { title: body.title, key: body.key, url: body.url, assignee: body.assignee, status: body.status, brief: body.brief })))
+        return runUser(await store.change(data => board.user.add(data.cards, { title: body.title, key: body.key, project: body.project, url: body.url, assignee: body.assignee, status: body.status, brief: body.brief })))
       case 'move':
         return runUser(await store.change(data => settleWaits(data, board.user.move(data.cards, String(body.id ?? ''), String(body.status ?? '')), { finish: FINISHED_STATUS.has(String(body.status ?? '')) })))
       case 'reassign':
@@ -425,7 +426,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       const cards = store.read().cards
       if (!Object.hasOwn(cards, cardId)) return undefined
       const card = cards[cardId]
-      return { title: card.title, ...(card.key ? { key: card.key } : {}), open: isOpen(card) }
+      return { title: card.title, ...(card.key ? { key: card.key } : {}), ...(card.project ? { project: card.project } : {}), open: isOpen(card) }
     }),
     notes.onReply?.(reply => {
       const cardId = cardOfSession(reply.sessionId)
@@ -491,7 +492,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     const open = Object.values<any>(store.read().cards).filter(isOpen).sort((a, b) => a.createdAt - b.createdAt)
     if (open.length === 0) return 'Open cards: none.'
     const shown = open.slice(-DIGEST_CARDS)
-    const rows = shown.map(card => `- ${card.id}${card.key ? ` · ${card.key}` : ''} · ${nameOf(card.assignee)} · ${COLUMN_NAME[card.status] ?? card.status} · ${card.title}`)
+    const rows = shown.map(card => `- ${card.id}${card.key ? ` · ${card.key}` : ''} · ${nameOf(card.assignee)} · ${COLUMN_NAME[card.status] ?? card.status} · ${titleOf(card)}`)
     return [`Open cards${open.length > shown.length ? ` (newest ${shown.length} of ${open.length}; board show lists all)` : ''}:`, ...rows].join('\n')
   }
   function rulesFor(sessionId) {

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { prName, prsOf } from './prs.ts'
 import { pushFor, pushText } from './watch.ts'
-import { REPLY_MAX, OPEN_STATUSES, USER, isBlankNote, isOpen, noteLengthError, noteText, oneLine } from './card-fields.ts'
+import { REPLY_MAX, OPEN_STATUSES, USER, isBlankNote, isOpen, noteLengthError, noteText, oneLine, titleOf } from './card-fields.ts'
 
 export { NOTE_MAX, REPLY_MAX, OPEN_STATUSES, USER, isOpen, oneLine } from './card-fields.ts'
 
@@ -15,6 +15,7 @@ export const REQUESTS_MAX = 20
 export const REASON_MAX = 500
 export const BRIEF_MAX = 8000
 export const KEY_MAX = 32
+export const PROJECT_MAX = 40
 export const URL_MAX = 2000
 export const LINKS_MAX = 20
 export const QUESTION_MAX = 1000
@@ -99,7 +100,7 @@ export function createBoard({ roster, now = Date.now }) {
 
   const line = (card, self) => {
     const mine = card.assignee === self ? ' (yours)' : ''
-    const rows = [`- ${label(card)} · ${nameOf(card.assignee)} · ${card.title}${mine}`]
+    const rows = [`- ${label(card)} · ${nameOf(card.assignee)} · ${titleOf(card)}${mine}`]
     if (card.progress) rows.push(`  progress: ${card.progress}`)
     if (card.need) rows.push(`  the user must: ${oneLine(card.need, NEED_MAX)}`)
     if (card.panes?.length > 0) rows.push(`  herdr pane: ${card.panes.map(entry => entry.id).join(', ')}`)
@@ -115,12 +116,26 @@ export function createBoard({ roster, now = Date.now }) {
       if (column.length > 0) lines.push(`${COLUMN[status]}:`, ...column.map(card => line(card, self)))
     }
     const done = list(cards).filter(card => card.status === 'done').sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0))
-    if (done.length > 0) lines.push(`Done (latest ${Math.min(SHOW_DONE, done.length)} of ${done.length}):`, ...done.slice(0, SHOW_DONE).map(card => `- ${label(card)} · ${nameOf(card.assignee)} · ${card.title}`))
+    if (done.length > 0) lines.push(`Done (latest ${Math.min(SHOW_DONE, done.length)} of ${done.length}):`, ...done.slice(0, SHOW_DONE).map(card => `- ${label(card)} · ${nameOf(card.assignee)} · ${titleOf(card)}`))
     return lines.join('\n')
+  }
+
+  // A card without a project named takes the one an earlier card spelled the same as its title's
+  // prefix ("IAM: ..."), so a Bot that forgets the field still lands in the right project.
+  const knownProject = (cards, title) => {
+    const prefix = /^([^:]{1,40}):/.exec(title)?.[1].trim().toLowerCase()
+    if (prefix === undefined || prefix === '') return undefined
+    return list(cards).map(card => card.project).find(project => typeof project === 'string' && project.toLowerCase() === prefix)
+  }
+  const projectField = (args, fields) => {
+    if (args.project === undefined || args.project === null) return
+    const project = oneLine(args.project, PROJECT_MAX)
+    fields.project = project === '' ? undefined : project
   }
 
   const ticketFields = (cards, args, card?) => {
     const fields: Record<string, any> = {}
+    projectField(args, fields)
     if (args.key !== undefined) {
       if (args.key.trim() === '') fields.key = undefined
       else {
@@ -348,7 +363,7 @@ export function createBoard({ roster, now = Date.now }) {
       const handed = forBot && assignee !== self
       if (handed && brief === '') return { error: `A card for ${nameOf(assignee)} needs a brief: everything it needs to do the work, since it cannot see this conversation.` }
       if (forBot && brief === '') return { error: 'A card needs a brief: the goal, the context, the limits and what done looks like. Its work runs in a conversation of its own that cannot see this one.' }
-      const ticket = ticketFields(cards, { ...args, key: args.key ?? titleKey(title) })
+      const ticket = ticketFields(cards, { ...args, key: args.key ?? titleKey(title), project: args.project ?? knownProject(cards, title) })
       if (ticket.error !== undefined) return ticket
       const at = now()
       const card = {
@@ -577,6 +592,7 @@ export function createBoard({ roster, now = Date.now }) {
       const ticket = ticketFields(cards, {
         key: typeof input.key === 'string' && input.key.trim() !== '' ? input.key : undefined,
         url: typeof input.url === 'string' && input.url.trim() !== '' ? input.url : undefined,
+        project: typeof input.project === 'string' && input.project.trim() !== '' ? input.project : knownProject(cards, title),
       })
       if (ticket.error !== undefined) return ticket
       const at = now()

@@ -209,9 +209,7 @@ export function notesService(rt) {
         await rt.dispatch.sendNotice({ toId: botId, sessionId, role: 'wake', note: `card ${cardId} ended`, text: body, steer: true })
           .catch(error => rt.warn?.('ds-bot: could not tell the thread of %s that it ended: %s', cardId, error))
       }
-      const closed = await rt.closeCardThread(botId, cardId)
-      rt.imCardsChanged?.()
-      return { closed }
+      return { closed: await rt.closeCardThread(botId, cardId) }
     },
     // { botId, cardId?, roomId?, pane, text } -> { where } | { error }. Wakes a Bot whose
     // wait on a herdr pane is over, where it asked: the card's thread while it is open,
@@ -259,7 +257,8 @@ export function notesService(rt) {
       cardStatuses.add(read)
       return () => { cardStatuses.delete(read) }
     },
-    // read(cardId) -> { title, key?, open } | undefined: what the IM side names a card's topic.
+    // read(cardId) -> { title, key?, project?, open } | undefined: how the IM side names a card and
+    // which project's topic its lines go to.
     onCardInfo(read) {
       cardInfos.add(read)
       return () => { cardInfos.delete(read) }

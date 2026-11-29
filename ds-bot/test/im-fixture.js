@@ -50,8 +50,6 @@ export const fakeAdapter = ({ buttons = true, fileLimit, topics = false } = {}) 
         ...(topics ? {
           topics: {
             create: async (base, name) => { topicCalls.push(['create', base, name]); return nextThread++ },
-            close: async (base, thread) => { topicCalls.push(['close', base, thread]) },
-            reopen: async (base, thread) => { topicCalls.push(['reopen', base, thread]) },
           },
         } : {}),
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
