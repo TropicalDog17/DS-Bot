@@ -241,6 +241,14 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
         }
         return { value: snapshot }
       }
+      case 'card': {
+        const id = body.id
+        const { cards } = store.read()
+        if (typeof id !== 'string' || id === '' || id.trim() !== id || Object.hasOwn(Object.prototype, id) || !Object.hasOwn(cards, id)) {
+          return { error: 'No such card.', code: 'board/refused' }
+        }
+        return { value: cards[id] }
+      }
       case 'add':
         return runUser(await store.change(data => board.user.add(data.cards, { title: body.title, key: body.key, url: body.url, assignee: body.assignee, status: body.status, brief: body.brief })))
       case 'move':
