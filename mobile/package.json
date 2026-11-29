@@ -40,7 +40,8 @@
     "ios": "expo run:ios",
     "android": "expo run:android",
     "typecheck": "tsc --build",
-    "test": "node --test src/team/*.test.ts src/nav/*.test.ts src/screens/chat/*.test.ts src/ui/*.test.ts plugins/*.test.js",
+    "test": "node --test src/team/*.test.ts src/nav/*.test.ts src/screens/chat/*.test.ts src/ui/*.test.ts plugins/*.test.js scripts/*.test.mjs",
+    "android:apk": "bash scripts/android-apk.sh",
     "ios:archive": "sh scripts/ios-archive.sh"
   },
   "private": true,
