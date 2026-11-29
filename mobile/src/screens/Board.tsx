@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, AppState, FlatList, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { ActivityIndicator, AppState, FlatList, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, View, useWindowDimensions, type TextProps } from 'react-native'
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { confirmDanger, Sheet, SheetHeader } from '../nav/sheet.tsx'
 import { boardActions, boardColumns, boardErrorText, boardLinks, boardQuestion, boardReadOnlyText, readBoard, writeBoard, type BoardCard, type BoardNote, type BoardState, type BoardWrite } from '../team/board.ts'
 import { useTeam } from '../team/context.tsx'
+import { CheckIcon } from '../ui/icons.tsx'
 import { clockLabel, t } from '../ui/i18n.ts'
-import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
+import { inlineMarkdown } from '../ui/markdown.ts'
+import { MONO, radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { BackRow } from './manage.tsx'
 
 const labels: Record<BoardCard['status'], string> = {
@@ -31,6 +33,24 @@ function BoardMessage({ text, error = false }: { text: string; error?: boolean }
     style={[typeScale.small, styles.message, { color: error ? p.danger : p.ink2 }]}>{text}</Text>
 }
 
+function BoardMarkdown({ text, onLink, ...props }: Omit<TextProps, 'children'> & { text: string; onLink?: (url: string) => void }) {
+  const { p } = useTheme()
+  const spans = useMemo(() => inlineMarkdown(text), [text])
+  return (
+    <Text {...props}>
+      {spans.map(({ text, bold, italic, code, href }, index) => {
+        const open = href && onLink ? () => onLink(href) : undefined
+        return <Text key={index} accessibilityRole={open ? 'link' : undefined} onPress={open} style={[
+          bold && styles.markdownBold,
+          italic && styles.markdownItalic,
+          code && { fontFamily: Platform.OS === 'ios' ? 'Menlo' : MONO, backgroundColor: p.hover },
+          open && { color: p.accent, textDecorationLine: 'underline' },
+        ]}>{text}</Text>
+      })}
+    </Text>
+  )
+}
+
 function CardRow({ card, assignee, onOpen }: { card: BoardCard; assignee: string; onOpen: () => void }) {
   const { p } = useTheme()
   const summary = card.status === 'done' ? card.result || card.progress : card.need || card.progress
@@ -42,29 +62,45 @@ function CardRow({ card, assignee, onOpen }: { card: BoardCard; assignee: string
         {card.unread ? <View style={[styles.unread, { backgroundColor: p.accent }]} /> : null}
       </View>
       <Text style={[typeScale.caption, { color: p.ink2 }]} numberOfLines={1}>{card.key ? `${card.key} · ${assignee}` : assignee}</Text>
-      {summary ? <Text style={[typeScale.rowPreview, { color: p.ink2 }]} numberOfLines={3}>{summary}</Text> : null}
+      {summary ? <BoardMarkdown text={summary} style={[typeScale.rowPreview, { color: p.ink2 }]} numberOfLines={3} /> : null}
     </Pressable>
   )
 }
 
-function CardText({ label, text }: { label: string; text?: string }) {
+function CardText({ label, text, onLink }: { label: string; text?: string; onLink: (url: string) => void }) {
   const { p } = useTheme()
   if (!text) return null
   return (
     <View style={styles.section}>
       <Text accessibilityRole="header" style={[typeScale.headerTitle, { color: p.ink }]}>{label}</Text>
-      <Text selectable style={[typeScale.bubble, { color: p.ink }]}>{text}</Text>
+      <BoardMarkdown text={text} onLink={onLink} selectable style={[typeScale.bubble, { color: p.ink }]} />
     </View>
   )
 }
 
-function NoteText({ note, author }: { note: BoardNote; author: string }) {
+function NoteText({ note, author, onLink }: { note: BoardNote; author: string; onLink: (url: string) => void }) {
   const { p } = useTheme()
   return (
     <>
       <Text style={[typeScale.caption, { color: p.ink2 }]}>{author} · {clockLabel(note.at)}</Text>
-      <Text selectable style={[typeScale.bubble, { color: p.ink }]}>{note.text}</Text>
+      <BoardMarkdown text={note.text} onLink={onLink} selectable style={[typeScale.bubble, { color: p.ink }]} />
     </>
+  )
+}
+
+function AskOption({ label, selected, disabled, onPress }: { label: string; selected: boolean; disabled: boolean; onPress: () => void }) {
+  const { p } = useTheme()
+  const text = selected ? t('Selected · {option}', { option: label }) : label
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={text} accessibilityState={{ selected, disabled }}
+      disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.button, styles.askOption, {
+        backgroundColor: selected || pressed ? p.active : p.card,
+        borderColor: selected ? p.accent : p.line2,
+        opacity: disabled && !selected ? 0.45 : 1,
+      }]}>
+      {selected ? <CheckIcon size={16} color={p.accent} /> : null}
+      <Text style={[typeScale.rowPreview, styles.askOptionLabel, { color: p.ink }]}>{text}</Text>
+    </Pressable>
   )
 }
 
@@ -78,7 +114,6 @@ function CardDetail({ card, nameOf, canWrite, busy, notice, error, onAction }: {
   onAction: (action: BoardWrite) => Promise<boolean>
 }) {
   const { p } = useTheme()
-  const insets = useSafeAreaInsets()
   const [draft, setDraft] = useState('')
   const [linkError, setLinkError] = useState(false)
   const notes = card.notes ?? []
@@ -99,26 +134,25 @@ function CardDetail({ card, nameOf, canWrite, busy, notice, error, onAction }: {
     <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       {notice ? <BoardMessage text={notice} /> : null}
       {error ? <BoardMessage text={error} error /> : null}
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.detail, { paddingBottom: insets.bottom + 20 }]}>
+      <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.detail}>
         <View style={styles.section}>
           <Text accessibilityRole="header" style={[typeScale.largeTitle, { color: p.ink }]}>{card.title}</Text>
           <Text style={[typeScale.rowPreview, { color: p.ink2 }]}>{[card.key, t(labels[card.status]), nameOf(card.assignee)].filter(Boolean).join(' · ')}</Text>
         </View>
-        <CardText label={t('Needs you')} text={card.need} />
+        <CardText label={t('Needs you')} text={card.need} onLink={openLink} />
         {question !== undefined ? (
           <View style={styles.section}>
             <Text accessibilityRole="header" style={[typeScale.headerTitle, { color: p.ink }]}>{t('Question')}</Text>
-            <NoteText note={notes[question.index]} author={nameOf(notes[question.index].by ?? 'user')} />
-            {question.options.map(option => editable && question.answer === undefined
-              ? <BoardButton key={option} label={option} disabled={busy} onPress={() => void onAction(boardActions.answer(card.id, option))} />
-              : <Text key={option} style={[typeScale.rowPreview, { color: p.ink2, fontWeight: question.answer === option ? '600' : '400' }]}>
-                {question.answer === option ? t('Selected · {option}', { option }) : option}
-              </Text>)}
+            <NoteText note={notes[question.index]} author={nameOf(notes[question.index].by ?? 'user')} onLink={openLink} />
+            {question.options.map(option => (
+              <AskOption key={option} label={option} selected={question.answer === option}
+                disabled={!editable || busy || question.answer !== undefined} onPress={() => void onAction(boardActions.answer(card.id, option))} />
+            ))}
           </View>
         ) : null}
-        <CardText label={t('Progress')} text={card.progress} />
-        <CardText label={t('Result')} text={card.result} />
-        <CardText label={t('Reason')} text={card.reason} />
+        <CardText label={t('Progress')} text={card.progress} onLink={openLink} />
+        <CardText label={t('Result')} text={card.result} onLink={openLink} />
+        <CardText label={t('Reason')} text={card.reason} onLink={openLink} />
         {links.length > 0 ? (
           <View style={styles.section}>
             <Text accessibilityRole="header" style={[typeScale.headerTitle, { color: p.ink }]}>{t('Links')}</Text>
@@ -127,10 +161,10 @@ function CardDetail({ card, nameOf, canWrite, busy, notice, error, onAction }: {
                 <Text style={[typeScale.rowName, { color: p.accent, textDecorationLine: 'underline' }]}>{link.label}</Text>
               </Pressable>
             ))}
-            {linkError ? <Text accessibilityRole="alert" style={[typeScale.small, { color: p.danger }]}>{t('Could not open the link.')}</Text> : null}
           </View>
         ) : null}
-        <CardText label={t('Brief')} text={card.brief} />
+        <CardText label={t('Brief')} text={card.brief} onLink={openLink} />
+        {linkError ? <Text accessibilityRole="alert" style={[typeScale.small, { color: p.danger }]}>{t('Could not open the link.')}</Text> : null}
         {editable ? (
           <View style={styles.actions}>
             {card.status === 'review' ? <BoardButton label={t('Move to Done')} disabled={busy} onPress={() => void onAction(boardActions.move(card.id, 'done'))} /> : null}
@@ -143,7 +177,7 @@ function CardDetail({ card, nameOf, canWrite, busy, notice, error, onAction }: {
             <Text accessibilityRole="header" style={[typeScale.headerTitle, { color: p.ink }]}>{t('Notes')}</Text>
             {history.map((note, index) => (
               <View key={`${note.at}:${index}`} style={[styles.note, { borderColor: p.line2 }]}>
-                <NoteText note={note} author={nameOf(note.by ?? 'user')} />
+                <NoteText note={note} author={nameOf(note.by ?? 'user')} onLink={openLink} />
               </View>
             ))}
           </View>
@@ -164,6 +198,16 @@ function CardDetail({ card, nameOf, canWrite, busy, notice, error, onAction }: {
   )
 }
 
+function ColumnHeader({ status, count }: { status: BoardCard['status']; count: number }) {
+  const { p } = useTheme()
+  return (
+    <View style={styles.columnHeader}>
+      <Text accessibilityRole="header" style={[typeScale.headerTitle, { color: p.ink }]}>{t(labels[status])}</Text>
+      <Text style={[typeScale.caption, { color: p.ink2 }]}>{count}</Text>
+    </View>
+  )
+}
+
 export function Board({ navigation }: { navigation: { goBack: () => void } }) {
   const { computer } = useTeam()
   return <BoardPage key={computer?.hostDeviceId} onBack={() => navigation.goBack()} />
@@ -175,6 +219,7 @@ function BoardPage({ onBack }: { onBack: () => void }) {
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const { width } = useWindowDimensions()
+  const showColumns = width - insets.left - insets.right >= 880
   const [state, setState] = useState<BoardState | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [showDone, setShowDone] = useState(false)
@@ -242,10 +287,11 @@ function BoardPage({ onBack }: { onBack: () => void }) {
   }
   const renderCard = ({ item }: { item: BoardCard }) => <CardRow card={item} assignee={nameOf(item.assignee)} onOpen={() => openCard(item)} />
   const done = board?.done.length ?? 0
-  const open = board?.columns.reduce((count, column) => count + column.cards.length, 0) ?? 0
+  const hasOpenCards = board?.columns.some(column => column.cards.length > 0)
   const tabs = [{ done: false, label: t('Open cards') }, { done: true, label: t('Done ({count})', { count: done }) }]
+  const emptyColumn = <Text style={[typeScale.small, { color: p.ink2 }]}>{t('No cards')}</Text>
   return (
-    <View style={[styles.fill, { backgroundColor: p.main, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+    <SafeAreaView style={[styles.fill, { backgroundColor: p.main }]}>
       <BackRow title={t('Board')} onBack={onBack} />
       <View style={styles.toolbar}>
         <View accessibilityRole="tablist" style={[styles.tabs, { backgroundColor: p.hover }]}>
@@ -266,34 +312,39 @@ function BoardPage({ onBack }: { onBack: () => void }) {
       {board === null ? (
         connected && !error ? <BoardMessage text={t('Loading board…')} /> : null
       ) : showDone ? (
-        <FlatList data={board.done} keyExtractor={card => card.id} renderItem={renderCard} contentContainerStyle={styles.doneList}
+        <FlatList style={styles.fill} data={board.done} keyExtractor={card => card.id} renderItem={renderCard} contentContainerStyle={styles.doneList}
           ListEmptyComponent={<BoardMessage text={t('No completed cards.')} />} />
-      ) : open === 0 ? <BoardMessage text={t('No open cards.')} /> : (
-        <ScrollView horizontal style={styles.fill} contentContainerStyle={styles.columns}>
+      ) : !hasOpenCards ? <BoardMessage text={t('No open cards.')} /> : showColumns ? (
+        <View style={styles.columns}>
           {board.columns.map(column => (
-            <View key={column.status} style={{ width: Math.min(320, width - insets.left - insets.right - 56) }}>
-              <View style={styles.columnHeader}>
-                <Text accessibilityRole="header" style={[typeScale.headerTitle, { color: p.ink }]}>{t(labels[column.status])}</Text>
-                <Text style={[typeScale.caption, { color: p.ink2 }]}>{column.cards.length}</Text>
-              </View>
-              <FlatList data={column.cards} keyExtractor={card => card.id} renderItem={renderCard} nestedScrollEnabled style={styles.fill}
-                ListEmptyComponent={<Text style={[typeScale.small, { color: p.ink2 }]}>{t('No cards')}</Text>} />
+            <View key={column.status} style={styles.column}>
+              <ColumnHeader status={column.status} count={column.cards.length} />
+              <FlatList style={styles.fill} data={column.cards} keyExtractor={card => card.id} renderItem={renderCard}
+                contentContainerStyle={styles.columnCards} ListEmptyComponent={emptyColumn} />
             </View>
           ))}
-        </ScrollView>
+        </View>
+      ) : (
+        <SectionList style={styles.fill} sections={board.columns.map(({ status, cards }) => ({ key: status, status, data: cards }))}
+          renderSectionHeader={({ section }) => <ColumnHeader status={section.status} count={section.data.length} />}
+          renderSectionFooter={({ section }) => section.data.length === 0 ? emptyColumn : null}
+          keyExtractor={card => card.id} renderItem={renderCard} stickySectionHeadersEnabled={false} contentContainerStyle={styles.stackedColumns} />
       )}
       {selected !== null ? (
-        <Modal visible animationType="slide" presentationStyle="pageSheet" allowSwipeDismissal onRequestClose={() => setSelected(null)}>
+        <Modal visible animationType="slide" presentationStyle="pageSheet" allowSwipeDismissal statusBarTranslucent navigationBarTranslucent
+          onRequestClose={() => setSelected(null)}>
           <Sheet>
-            <SheetHeader title={t('Card details')}
-              left={{ label: t('Refresh'), onPress: () => void run(), disabled: !connected || busy }}
-              right={{ label: t('Close'), onPress: () => setSelected(null), strong: true }} />
-            {selectedCard === undefined ? <BoardMessage text={error ?? t('This card is no longer available.')} error={error !== null} />
-              : <CardDetail key={selectedCard.id} card={selectedCard} nameOf={nameOf} canWrite={canWrite} busy={busy} notice={notice} error={error} onAction={run} />}
+            <SafeAreaView style={styles.fill} edges={['left', 'right', 'bottom']}>
+              <SheetHeader title={t('Card details')}
+                left={{ label: t('Refresh'), onPress: () => void run(), disabled: !connected || busy }}
+                right={{ label: t('Close'), onPress: () => setSelected(null), strong: true }} />
+              {selectedCard === undefined ? <BoardMessage text={error ?? t('This card is no longer available.')} error={error !== null} />
+                : <CardDetail key={selectedCard.id} card={selectedCard} nameOf={nameOf} canWrite={canWrite} busy={busy} notice={notice} error={error} onAction={run} />}
+            </SafeAreaView>
           </Sheet>
         </Modal>
       ) : null}
-    </View>
+    </SafeAreaView>
   )
 }
 
@@ -304,17 +355,24 @@ const styles = StyleSheet.create({
   tab: { minHeight: 44, flexShrink: 1, justifyContent: 'center', borderRadius: radius.row, paddingHorizontal: 12, paddingVertical: 6 },
   refresh: { minHeight: 48, minWidth: 56, alignItems: 'center', justifyContent: 'center' },
   message: { paddingHorizontal: 16, paddingVertical: 10 },
-  columns: { paddingHorizontal: 16, paddingBottom: 8, gap: 12 },
+  columns: { flex: 1, flexDirection: 'row', paddingHorizontal: 16, gap: 12 },
+  column: { flex: 1, minWidth: 0 },
+  columnCards: { paddingBottom: 16 },
+  stackedColumns: { paddingHorizontal: 16, paddingBottom: 16 },
   columnHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 },
   doneList: { padding: 16 },
   card: { borderRadius: radius.card, borderWidth: StyleSheet.hairlineWidth, padding: 12, gap: 5, marginBottom: 8 },
   cardHeading: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   unread: { width: 8, height: 8, borderRadius: 4, marginTop: 7 },
-  detail: { padding: 18, gap: 20 },
+  detail: { padding: 18, paddingBottom: 20, gap: 20 },
   section: { gap: 8 },
   note: { borderTopWidth: StyleSheet.hairlineWidth, gap: 5, paddingTop: 8 },
   input: { minHeight: 80, maxHeight: 172, borderWidth: 1, borderRadius: radius.input, padding: 10, textAlignVertical: 'top' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   button: { minHeight: 48, minWidth: 48, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.input },
+  askOption: { flexDirection: 'row', justifyContent: 'flex-start', alignItems: 'center', gap: 8, borderWidth: 1 },
+  askOptionLabel: { flexShrink: 1, fontWeight: '600' },
+  markdownBold: { fontWeight: '600' },
+  markdownItalic: { fontStyle: 'italic' },
   link: { minHeight: 48, justifyContent: 'center' },
 })

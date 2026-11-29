@@ -297,13 +297,13 @@ function NoticeBanner() {
 const PUSH = Platform.OS === 'android' ? 'slide_from_right' as const : 'default' as const
 const RISE = Platform.OS === 'android' ? 'slide_from_bottom' as const : 'default' as const
 function Inner({ initial }: { initial: ChatTarget | null }) {
-  const { p } = useTheme()
+  const { dark, p } = useTheme()
   return (
     <View style={{ flex: 1 }}>
     <NoticeBanner />
     <Stack.Navigator initialRouteName="Chat" screenOptions={{ headerShown: false, animation: PUSH, contentStyle: { backgroundColor: p.main } }}>
       <Stack.Screen name="Chat" component={ChatScreenB} initialParams={initial ?? undefined} />
-      <Stack.Screen name="Board" component={Board} />
+      <Stack.Screen name="Board" component={Board} options={{ statusBarStyle: dark ? 'light' : 'dark' }} />
       <Stack.Screen name="BotDetails" component={BotDetails} />
       <Stack.Screen name="BotEdit" component={BotEdit} />
       <Stack.Screen name="GroupDetails" component={GroupDetails} />
