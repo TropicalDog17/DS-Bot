@@ -1,6 +1,7 @@
 // Telegram Bot API adapter: getUpdates long polling in, sendMessage out. Parts of the
 // protocol mapping follow dsh-im (MIT, © 2026 xmanrui — see NOTICE).
 import { chunkTelegram } from '../format.ts'
+import { splitTopicKey, topicKey } from '../topics.ts'
 import { retryDelay, retryWait } from './retry.ts'
 
 const CLOUD_API = 'https://api.telegram.org'
@@ -13,11 +14,39 @@ const CLOUD_UPLOAD_BYTES = 50 * 1024 * 1024
 const LOCAL_UPLOAD_BYTES = 2000 * 1024 * 1024
 const UPLOAD_TIMEOUT = 120_000
 const UPDATES = ['message', 'callback_query']
+const TOPIC_NAME_MAX = 128
+const ignoreUnchanged = (error) => {
+  if (!/TOPIC_NOT_MODIFIED/i.test(String(error?.message ?? ''))) throw error
+}
 
 const reason = (error) => {
   const text = [error, error?.cause].map(part => String(part?.message ?? part ?? '')).filter(Boolean).join(': ')
   return text.slice(0, 300) || 'error'
 }
+
+// In a forum supergroup a message in a topic other than General carries the topic's
+// thread id; every other message of the chat goes to General.
+const chatKeyOf = (message) => {
+  const chat = message?.chat ?? {}
+  const thread = chat.is_forum === true && message.is_topic_message === true ? message.message_thread_id : undefined
+  return typeof thread === 'number' ? topicKey(String(chat.id), thread) : String(chat.id)
+}
+const chatOf = (message, from) => {
+  const chat = message?.chat ?? {}
+  return {
+    key: chatKeyOf(message),
+    kind: chat.type === 'private' ? 'direct' : 'group',
+    title: chat.title ?? nameOf(from),
+    ...(chat.is_forum === true ? { forum: true } : {}),
+  }
+}
+// Telegram marks every message in a topic as a reply to the topic's first service message.
+const realReply = message => (message?.reply_to_message?.forum_topic_created === undefined ? message?.reply_to_message : undefined)
+const targetOf = (chat) => {
+  const { base, thread } = splitTopicKey(chat.key)
+  return { chat_id: base, ...(thread === undefined ? {} : { message_thread_id: thread }) }
+}
+const topicGone = error => /thread not found|TOPIC_DELETED|TOPIC_ID_INVALID/i.test(String(error?.message ?? ''))
 
 const nameOf = (from) => {
   const name = [from?.first_name, from?.last_name].filter(Boolean).join(' ').trim()
@@ -159,38 +188,38 @@ export default {
     const onUpdate = async (update) => {
       if (update.message !== undefined) {
         const message = update.message
-        const chat = message.chat ?? {}
-        const kind = chat.type === 'private' ? 'direct' : 'group'
         const from = message.from ?? {}
+        const chat = chatOf(message, from)
+        const kind = chat.kind
         const raw = String(message.text ?? message.caption ?? '')
+        const replied = realReply(message)
         const mentioned = kind === 'group' && (
           (selfName !== '' && raw.includes(selfName))
           || (message.entities ?? []).some(entity => entity.type === 'mention' && raw.slice(entity.offset, entity.offset + entity.length) === selfName)
-          || message.reply_to_message?.from?.is_bot === true && selfName !== '' && message.reply_to_message?.from?.username === selfName.slice(1)
+          || replied?.from?.is_bot === true && selfName !== '' && replied?.from?.username === selfName.slice(1)
           || /^\/\w+@/.test(raw) && raw.toLowerCase().includes(selfName.toLowerCase())
         )
         const { images, files, notes } = await fileBlocks(message)
         const body = kind === 'group' ? strip(raw) : raw
         await handlers.onMessage({
-          chat: { key: String(chat.id), kind, title: chat.title ?? nameOf(from) },
+          chat,
           sender: { id: String(from.id ?? ''), name: nameOf(from) },
           text: [body, ...notes].filter(Boolean).join('\n'),
           images,
           files,
           mentioned,
           messageId: message.message_id,
-          ...(message.reply_to_message?.message_id === undefined ? {} : { replyTo: message.reply_to_message.message_id }),
+          ...(replied?.message_id === undefined ? {} : { replyTo: replied.message_id }),
         })
         return
       }
       if (update.callback_query !== undefined) {
         const query = update.callback_query
         const message = query.message ?? {}
-        const chat = message.chat ?? {}
         const from = query.from ?? {}
         await call('answerCallbackQuery', { callback_query_id: query.id }).catch(() => {})
         await handlers.onAction({
-          chat: { key: String(chat.id), kind: chat.type === 'private' ? 'direct' : 'group', title: chat.title ?? nameOf(from) },
+          chat: chatOf(message, from),
           sender: { id: String(from.id ?? ''), name: nameOf(from) },
           data: String(query.data ?? ''),
           messageId: message.message_id,
@@ -235,6 +264,19 @@ export default {
     }
     void poll()
 
+    // A topic deleted in Telegram takes the message to General instead, and DS Bot
+    // forgets the topic so the next message makes a new one.
+    const toChat = async (chat, method, params) => {
+      const target = targetOf(chat)
+      try {
+        return await call(method, { ...target, ...params })
+      } catch (error) {
+        if (target.message_thread_id === undefined || !topicGone(error)) throw error
+        handlers.onTopicGone?.(chat.key)
+        return await call(method, { chat_id: target.chat_id, ...params })
+      }
+    }
+
     const send = async (chat, { text, buttons }) => {
       const chunks = chunkTelegram(text, TEXT_LIMIT)
       let messageId
@@ -244,11 +286,11 @@ export default {
           : {}
         const sendOne = async (body) => {
           try {
-            return await call('sendMessage', { chat_id: chat.key, text: body, parse_mode: 'HTML', ...markup })
+            return await toChat(chat, 'sendMessage', { text: body, parse_mode: 'HTML', ...markup })
           } catch (error) {
             // Telegram rejects entities it cannot parse; the same text goes plain.
             if (body !== chunk.text && /can't parse entities|parse entities/i.test(String(error?.message ?? ''))) {
-              return await call('sendMessage', { chat_id: chat.key, text: chunk.text, ...markup })
+              return await toChat(chat, 'sendMessage', { text: chunk.text, ...markup })
             }
             throw error
           }
@@ -260,11 +302,23 @@ export default {
     }
 
     const sendFile = async (chat, { name, data, caption }) => {
-      const form = new FormData()
-      form.append('chat_id', chat.key)
-      form.append('document', new Blob([data]), name)
-      if (caption) form.append('caption', caption)
-      const sent = await call('sendDocument', form, { timeout: UPLOAD_TIMEOUT })
+      const upload = (target) => {
+        const form = new FormData()
+        form.append('chat_id', target.chat_id)
+        if (target.message_thread_id !== undefined) form.append('message_thread_id', String(target.message_thread_id))
+        form.append('document', new Blob([data]), name)
+        if (caption) form.append('caption', caption)
+        return call('sendDocument', form, { timeout: UPLOAD_TIMEOUT })
+      }
+      const target = targetOf(chat)
+      let sent
+      try {
+        sent = await upload(target)
+      } catch (error) {
+        if (target.message_thread_id === undefined || !topicGone(error)) throw error
+        handlers.onTopicGone?.(chat.key)
+        sent = await upload({ chat_id: target.chat_id })
+      }
       return { messageId: sent?.message_id }
     }
 
@@ -275,16 +329,26 @@ export default {
       edit: async (chat, messageId, { text, buttons }) => {
         const markup = { reply_markup: { inline_keyboard: (buttons ?? []).map(button => [{ text: button.label, callback_data: button.data }]) } }
         try {
-          await call('editMessageText', { chat_id: chat.key, message_id: messageId, text: chunkTelegram(text, TEXT_LIMIT)[0]?.html ?? '', parse_mode: 'HTML', ...markup })
+          await call('editMessageText', { chat_id: targetOf(chat).chat_id, message_id: messageId, text: chunkTelegram(text, TEXT_LIMIT)[0]?.html ?? '', parse_mode: 'HTML', ...markup })
         } catch (error) {
           if (/can't parse entities|parse entities/i.test(String(error?.message ?? ''))) {
-            await call('editMessageText', { chat_id: chat.key, message_id: messageId, text: chunkTelegram(text, TEXT_LIMIT)[0]?.text ?? '', ...markup })
+            await call('editMessageText', { chat_id: targetOf(chat).chat_id, message_id: messageId, text: chunkTelegram(text, TEXT_LIMIT)[0]?.text ?? '', ...markup })
             return
           }
           throw error
         }
       },
-      typing: chat => call('sendChatAction', { chat_id: chat.key, action: 'typing' }).catch(() => {}),
+      typing: chat => call('sendChatAction', { ...targetOf(chat), action: 'typing' }).catch(() => {}),
+      // Forum topics, for a supergroup with Topics on; the bot must be an admin that may manage topics.
+      topics: {
+        create: async (base, name) => {
+          const topic = await call('createForumTopic', { chat_id: base, name: String(name).slice(0, TOPIC_NAME_MAX) || 'DS Bot' })
+          if (typeof topic?.message_thread_id !== 'number') throw new Error('Telegram did not return the new topic')
+          return topic.message_thread_id
+        },
+        close: (base, thread) => call('closeForumTopic', { chat_id: base, message_thread_id: thread }).catch(ignoreUnchanged),
+        reopen: (base, thread) => call('reopenForumTopic', { chat_id: base, message_thread_id: thread }).catch(ignoreUnchanged),
+      },
       stop: () => {
         stopped = true
         for (const abort of inFlight) abort.abort(stoppedError())

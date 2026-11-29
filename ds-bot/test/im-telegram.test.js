@@ -496,3 +496,61 @@ test('a local Bot API server takes larger uploads', () => {
   assert.equal(handle.fileLimit, 2000 * 1024 * 1024)
   handle.stop()
 })
+
+test('a forum topic message keys its chat by topic and the topic\'s first message is not a reply', async () => {
+  const api = await fakeApi()
+  const got = []
+  try {
+    const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: msg => got.push(msg), onAction: () => {}, onStatus: () => {} })
+    const forum = { id: -100, type: 'supergroup', title: 'Trop', is_forum: true }
+    const opener = { message_id: 40, from: { id: 7, is_bot: true, username: 'fakebot' }, forum_topic_created: { name: 'Chief' } }
+    api.updates.push({ update_id: 1, message: { message_id: 41, chat: forum, from: { id: 9, first_name: 'Ann' }, text: 'status?', is_topic_message: true, message_thread_id: 40, reply_to_message: opener } })
+    api.updates.push({ update_id: 2, message: { message_id: 42, chat: forum, from: { id: 9, first_name: 'Ann' }, text: 'in General' } })
+    api.updates.push({ update_id: 3, message: { message_id: 43, chat: forum, from: { id: 9, first_name: 'Ann' }, text: 'yes', is_topic_message: true, message_thread_id: 40, reply_to_message: { message_id: 41, from: { id: 7, is_bot: true, username: 'fakebot' } } } })
+    await until(() => got.length >= 3)
+    assert.deepEqual(got[0].chat, { key: '-100#40', kind: 'group', title: 'Trop', forum: true })
+    assert.equal(got[0].mentioned, false)
+    assert.equal('replyTo' in got[0], false)
+    assert.equal(got[1].chat.key, '-100')
+    assert.deepEqual([got[2].replyTo, got[2].mentioned], [41, true])
+    handle.stop()
+  } finally { api.close() }
+})
+
+test('a topic chat key sends to its thread, and a deleted topic falls back to the chat', async () => {
+  const api = await fakeApi()
+  const gone = []
+  try {
+    const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {}, onTopicGone: key => gone.push(key) })
+    await handle.send({ key: '-100#40' }, { text: 'hello' })
+    await handle.typing({ key: '-100#40' })
+    let sends = api.calls.filter(call => call.method === 'sendMessage')
+    assert.deepEqual([sends[0].params.chat_id, sends[0].params.message_thread_id], ['-100', 40])
+    const typing = api.calls.find(call => call.method === 'sendChatAction')
+    assert.deepEqual([typing.params.chat_id, typing.params.message_thread_id], ['-100', 40])
+
+    api.replies.sendMessage = params => (params.message_thread_id === undefined ? { result: { message_id: 5 } } : { error: 400, description: 'Bad Request: message thread not found' })
+    const sent = await handle.send({ key: '-100#41' }, { text: 'again' })
+    sends = api.calls.filter(call => call.method === 'sendMessage')
+    assert.equal(sends.at(-1).params.message_thread_id, undefined)
+    assert.equal(sent.messageId, 5)
+    assert.deepEqual(gone, ['-100#41'])
+    handle.stop()
+  } finally { api.close() }
+})
+
+test('topics are created, closed and reopened through the forum topic methods', async () => {
+  const api = await fakeApi()
+  try {
+    api.replies.createForumTopic = () => ({ result: { message_thread_id: 77, name: 'x' } })
+    const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+    assert.equal(await handle.topics.create('-100', 'LIFE-7 · ' + 'x'.repeat(200)), 77)
+    const create = api.calls.find(call => call.method === 'createForumTopic')
+    assert.equal(create.params.name.length, 128)
+    await handle.topics.close('-100', 77)
+    api.replies.reopenForumTopic = { error: 400, description: 'Bad Request: TOPIC_NOT_MODIFIED' }
+    await handle.topics.reopen('-100', 77)
+    assert.deepEqual(api.calls.filter(call => /ForumTopic$/.test(call.method)).map(call => call.method), ['createForumTopic', 'closeForumTopic', 'reopenForumTopic'])
+    handle.stop()
+  } finally { api.close() }
+})

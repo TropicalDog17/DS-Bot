@@ -421,6 +421,12 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       const cards = store.read().cards
       return Object.hasOwn(cards, cardId) ? isOpen(cards[cardId]) : undefined
     }),
+    notes.onCardInfo?.(cardId => {
+      const cards = store.read().cards
+      if (!Object.hasOwn(cards, cardId)) return undefined
+      const card = cards[cardId]
+      return { title: card.title, ...(card.key ? { key: card.key } : {}), open: isOpen(card) }
+    }),
     notes.onReply?.(reply => {
       const cardId = cardOfSession(reply.sessionId)
       if (reply.cardId !== undefined && cardId !== reply.cardId) return
