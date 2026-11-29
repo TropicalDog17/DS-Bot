@@ -58,7 +58,9 @@ DSBOT_ANDROID_ABI=x86_64 npm run android:apk
 
 That writes `mobile/dist/DS-Bot-<version>-release-x86_64.apk`. A release build
 keeps the native libraries of the ABI it asked for and leaves out x86 and
-x86_64 unless `x86_64` was asked for.
+x86_64 unless `x86_64` was asked for. The prebuild plugin
+(`plugins/android-release-signing.js`) follows the same `DSBOT_ANDROID_ABI`
+value, so an x86_64 build keeps `lib/x86_64/` instead of stripping it.
 
 Without signing variables the release is signed with the Android debug keystore
 (the V1, V2 and V3 signatures are all enabled). To sign with an upload key,
