@@ -476,9 +476,26 @@ export function install(rt) {
   }
   const selfOf = sessionIndex.selfOf
   const isBotSession = sessionIndex.isBotSession
-  const groupSessionsOf = botId => (Object.values(state.rooms) as any[]).map(room => room.sessions?.[botId]).filter(Boolean)
+  const groupSessionsOf = botId => (Object.values(state.rooms) as any[]).flatMap((room) => [
+    room.sessions?.[botId],
+    ...Object.values<any>(room.threadSessions ?? {}).map(byBot => byBot?.[botId]),
+  ]).filter(Boolean)
+  const dropThreadSessionsOf = (room, botId) => {
+    for (const [key, byBot] of Object.entries<any>(room.threadSessions ?? {})) {
+      const sid = byBot?.[botId]
+      if (sid === undefined) continue
+      delete byBot[botId]
+      if (Object.keys(byBot).length === 0) delete room.threadSessions[key]
+      delete state.switching[sid]
+      sessionIndex.removeGroupMember(sid)
+      rt.cancelApprovals?.(sid)
+      void ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true }).catch(() => {})
+    }
+    if (room.threadSessions !== undefined && Object.keys(room.threadSessions).length === 0) delete room.threadSessions
+  }
   const dropGroupSession = (room, botId) => {
     if (room.memberDirs !== undefined) delete room.memberDirs[botId]
+    dropThreadSessionsOf(room, botId)
     const sessionId = room.sessions?.[botId]
     if (sessionId === undefined) return
     delete room.sessions[botId]
@@ -491,7 +508,19 @@ export function install(rt) {
     // that no longer has it.
     void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
   }
-  const retireGroupSession = (room, botId) => {
+  const retireGroupSession = (room, botId, threadId?) => {
+    if (threadId !== undefined) {
+      const byBot = room.threadSessions?.[threadId]
+      const sid = byBot?.[botId]
+      if (sid === undefined) return
+      delete byBot[botId]
+      if (Object.keys(byBot).length === 0) delete room.threadSessions[threadId]
+      if (room.threadSessions !== undefined && Object.keys(room.threadSessions).length === 0) delete room.threadSessions
+      sessionIndex.removeGroupMember(sid)
+      rt.cancelApprovals?.(sid)
+      void ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true }).catch(() => {})
+      return
+    }
     const sessionId = room.sessions?.[botId]
     if (sessionId === undefined) return
     delete room.sessions[botId]

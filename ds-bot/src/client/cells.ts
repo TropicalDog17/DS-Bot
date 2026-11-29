@@ -4,7 +4,8 @@ import { MarkdownText, writeClipboard } from './dsh-primitives.ts'
 import { inkText } from './inks.ts'
 import { linkTexts, linkTarget, textLinks } from './text-links.ts'
 import { linkMentions, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, elapsedLabel, clockLabel, messageClock } from './text.ts'
-import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, MemoryIcon } from './icons.ts'
+import { SmileIcon, ReplyIcon, ThreadIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, MemoryIcon } from './icons.ts'
+import { ThreadBar } from './thread-panel.ts'
 import { ChangesCard } from './changes-card.ts'
 import { colorOf, toolState, BotMark, RoomAvatar } from './mark.ts'
 import { CellEmpty } from './cell-empty.ts'
@@ -30,7 +31,7 @@ import { layoutOf, thinkingShown } from './themes.ts'
 export { clockLabel }
 
 
-export function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, msgKey, useUi, lead, mentions, fold = FOLD_AT, whole, time, textInteractionSource }) {
+export function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, msgKey, useUi, lead, mentions, fold = FOLD_AT, whole, time, textInteractionSource, openThread }) {
   const links = useSyncExternalStore(textLinks.subscribe, textLinks.getSnapshot)
   const onClick = (event) => {
     const link = linkTarget(event, links)
@@ -58,6 +59,7 @@ export function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, 
         live: streaming && last,
         lead: lead && last ? lead : null,
         whole: last ? whole : undefined,
+        openThread: last ? openThread : undefined,
       })
     }),
     Number.isFinite(time) ? h('div', { className: 'bt-utime', title: clockLabel(time) }, messageClock(time)) : null)
@@ -91,7 +93,7 @@ const foldArea = (body, code, codeHead, actions) => (code === undefined ? body
     h('pre', { className: 'bt-fold-pre' }, h('code', null, codeHead)),
     h(FoldCodeCopy, { code, actions })))
 
-function Bubble({ text, index, roster, selfId, actions, sessionId, msgKey, mentions, fold, picked, live, lead, whole, textInteractionSource, links = [] }) {
+function Bubble({ text, index, roster, selfId, actions, sessionId, msgKey, mentions, fold, picked, live, lead, whole, textInteractionSource, links = [], openThread }) {
   const { shown, folded, control, code, codeHead } = useFold(text, { limit: fold, whole, live })
   const key = msgKey ? `${msgKey}:${index}` : undefined
   const body = shown === '' ? null : h(MarkdownText, { text: linkMentions(linkTexts(shown, links), roster.bots, selfId), streaming: live, labels: mdLabels(), variant: 'compact', fileMentions: mentions })
@@ -111,7 +113,7 @@ function Bubble({ text, index, roster, selfId, actions, sessionId, msgKey, menti
         control ? h('div', { className: 'bt-fold-body' }, area) : area,
         control),
       h(ReplyGuide, { box: bubble, active: !live && !folded }),
-      live ? null : h(MessageTools, { text: folded ? text : shown, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji) : undefined, actions, open: toolsOpen })),
+      live ? null : h(MessageTools, { text: folded ? text : shown, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji) : undefined, actions, open: toolsOpen, openThread })),
     picked.length ? h('div', { className: 'bt-reacts' }, picked.map(emoji => h('button', {
       key: emoji, type: 'button', className: 'bt-react', 'aria-label': t('Remove reaction {emoji}', { emoji }), onClick: () => actions.toggleReaction(msgKey, index, emoji),
     }, emoji))) : null)
@@ -135,7 +137,7 @@ function useDismiss(open, close, refs) {
   }, [open])
 }
 
-function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
+function MessageTools({ text, name, sessionId, react, actions, open: tapped, openThread }) {
   const [panel, setPanel] = useState(null)
   const [copied, setCopied] = useState(false)
   const tools = useRef(null)
@@ -164,6 +166,7 @@ function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
   const item = (label, Icon, run) => h('button', { key: label, type: 'button', role: 'menuitem', onClick: () => { close(); run() } }, h(Icon), label)
   return h('div', { ref: tools, className: 'bt-tools', 'data-open': panel !== null || tapped || undefined },
     react ? h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Add reaction'), title: t('Add reaction'), 'aria-expanded': panel?.kind === 'react', onClick: event => open('react', event) }, h(SmileIcon)) : null,
+    openThread ? h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Reply in thread'), title: t('Reply in thread'), onClick: openThread }, h(ThreadIcon)) : null,
     sessionId ? h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Reply'), title: t('Reply'), onClick: () => actions.quote(sessionId, text) }, h(ReplyIcon)) : null,
     h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('More message actions'), title: t('More'), 'aria-haspopup': 'menu', 'aria-expanded': panel?.kind === 'more', onClick: event => open('more', event) }, copied ? h(CheckIcon) : h(DotsIcon)),
     panel?.kind === 'react' ? createPortal(h('div', { ref: pop, className: 'bt-react-strip', role: 'menu', 'aria-label': t('Reactions'), style: place },
@@ -356,7 +359,7 @@ export function claimLines(claims) {
   return lines
 }
 
-export function GroupMessage({ bot, text, texts = [text], room, sessionId, roster, actions, msgKey, useUi, whole, time, duration, claims, changes }) {
+export function GroupMessage({ bot, text, texts = [text], room, sessionId, roster, actions, msgKey, useUi, whole, time, duration, claims, changes, thread, openThread }) {
   const ref = useRef(null)
   useLayoutEffect(() => {
     const el = ref.current
@@ -376,7 +379,8 @@ export function GroupMessage({ bot, text, texts = [text], room, sessionId, roste
       room?.admin === bot.id ? h('span', { className: 'bt-group-role' }, t('Admin')) : null,
       Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null,
       took ? h('span', { className: 'bt-group-took', title: t('Ran for {duration}', { duration: took }) }, took) : null),
-    h(Bubbles, { texts, roster, selfId: bot.id, actions, sessionId: quoteSession, msgKey, useUi, lead: flat ? null : lead, whole, textInteractionSource: true }),
+    h(Bubbles, { texts, roster, selfId: bot.id, actions, sessionId: quoteSession, msgKey, useUi, lead: flat ? null : lead, whole, textInteractionSource: true, openThread }),
+    thread && openThread ? h('div', { className: 'bt-group-thread-wrap' }, h(ThreadBar, { thread, roster, onOpen: openThread })) : null,
     changes === undefined ? null : h(ChangesCard, { changes, actions }),
     claimLines(claims).map(line => h('div', { key: line.kind + line.text, className: `bt-claim bt-claim-${line.kind}`, role: 'status', title: line.detail ?? undefined }, line.text)))
 }
@@ -850,7 +854,7 @@ function helperFailureReason(reply) {
   return reply.helper ? `${reply.helper} (${why})` : why
 }
 
-function RelayEvent({ reply, bot, sessionId, actions }) {
+export function RelayEvent({ reply, bot, sessionId, actions }) {
   if (reply.kind === 'failed') {
     return h('div', { className: 'bt-event bt-event-error', role: 'status', title: [reply.code, reply.status, reply.text].filter(Boolean).join(' · ') },
       t('{name} stopped: {reason}. Switch its model or ask it to go on.', { name: bot.name, reason: failureLabel(reply.code, reply.text) }))
@@ -963,19 +967,35 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useUi
     return broken ? h('div', { className: 'bt-group-replies' }, h('div', { className: 'bt-event' }, t('The group replies could not be shown'))) : h(CellEmpty)
   }
   const room = roster.roomsById[sessionId]
+  const canThread = room !== undefined && typeof actions.openGroupThread === 'function'
   return h('div', { className: 'bt-group-replies' },
+    canThread && Number.isInteger(view?.openerSeq) && view?.openerThread?.count > 0
+      ? h('div', { className: 'bt-opener-thread' },
+          h(ThreadBar, { thread: view.openerThread, roster, onOpen: () => actions.openGroupThread(sessionId, view.openerSeq) }))
+      : null,
     stackReplies(replies).map(({ reply, index, texts, time, duration, claims, changes }) => {
       const bot = roster.byId[reply.botId] ?? { id: reply.botId, name: reply.name, color: reply.color ?? 'gray' }
+      const openThread = canThread && Number.isInteger(reply.seq) ? () => actions.openGroupThread(sessionId, reply.seq) : undefined
       if (reply.kind === 'user') {
         return h('div', { key: `user-${index}`, className: 'bt-urow' },
           h('div', { className: 'bt-ububble', 'data-text-interaction-source': '' }, h(MarkdownText, { text: reply.text, labels: mdLabels(), variant: 'compact' })),
-          (reply.via !== undefined || Number.isFinite(time)) ? h('div', { className: 'bt-utime', title: clockLabel(time) }, ...(reply.via !== undefined ? [h(ViaTag, { key: 'via', via: reply.via })] : []), Number.isFinite(time) ? messageClock(time) : null) : null)
+          reply.thread && openThread ? h(ThreadBar, { thread: reply.thread, roster, onOpen: openThread }) : null,
+          (reply.via !== undefined || Number.isFinite(time) || openThread)
+            ? h('div', { className: 'bt-utime', title: Number.isFinite(time) ? clockLabel(time) : undefined },
+                openThread ? h('button', { type: 'button', className: 'bt-utime-thread', 'aria-label': t('Reply in thread'), title: t('Reply in thread'), onClick: openThread }, h(ThreadIcon)) : null,
+                ...(reply.via !== undefined ? [h(ViaTag, { key: 'via', via: reply.via })] : []),
+                Number.isFinite(time) ? messageClock(time) : null)
+            : null)
       }
       if (reply.kind !== undefined) {
         return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, sessionId, actions })
       }
 
-      return h(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts, room, sessionId, roster, actions, msgKey: callId ? `${sessionId}:${callId}:${index}` : undefined, useUi, time, duration, claims, changes })
+      return h(GroupMessage, {
+        key: `${reply.botId}-${index}`, bot, texts, room, sessionId, roster, actions,
+        msgKey: callId ? `${sessionId}:${callId}:${index}` : undefined, useUi, time, duration, claims, changes,
+        thread: reply.thread, openThread,
+      })
     }),
     pending.map((id, at) => {
       const bot = roster.byId[id]

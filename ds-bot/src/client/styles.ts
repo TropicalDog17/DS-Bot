@@ -856,6 +856,35 @@ button:hover .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-side
 .bt-gs-snippet{font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .bt-gs-line,.bt-gs-full{font-size:14px;line-height:20px;color:var(--bt-ink);white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-gs-detail{padding:10px 10px 14px;display:flex;flex-direction:column;gap:8px;animation:bt-veil-in .18s ease-out}
+.bt-gs-detail-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-thread-panel{display:flex;flex-direction:column;flex:1;min-height:0;color:var(--bt-ink);font-family:var(--bt-font)}
+.bt-thread-head{gap:8px}
+.bt-thread-room{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-thread-scroll{flex:1;min-height:0;overflow-y:auto;padding:12px 16px 16px;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin}
+.bt-thread-root{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card)}
+.bt-thread-root-head{display:flex;align-items:center;gap:6px}
+.bt-thread-root-who{font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink)}
+.bt-thread-root-body{font-size:14px;line-height:22px;color:var(--bt-ink);overflow-wrap:anywhere}
+.bt-thread-sep{display:flex;align-items:center;gap:8px;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
+.bt-thread-sep::after{content:'';flex:1;height:1px;background:var(--bt-line)}
+.bt-thread-replies{margin:0}
+.bt-thread-compose{position:relative;flex:none;padding:8px 12px 12px;border-top:.5px solid var(--bt-line);background:var(--bt-main)}
+.bt-thread-mentions{position:absolute;left:12px;right:12px;bottom:100%;margin-bottom:4px;padding:4px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-dialog-shadow);display:flex;flex-direction:column;gap:2px;z-index:10}
+.bt-thread-mention-item{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:6px;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer}
+.bt-thread-mention-item:hover{background:var(--bt-hover)}
+.bt-thread-bar{display:inline-flex;align-items:center;gap:6px;margin-top:4px;padding:3px 8px 3px 4px;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color .12s ease,border-color .12s ease}
+.bt-thread-bar:hover{background:var(--bt-hover);border-color:var(--bt-line-2)}
+.bt-thread-marks{display:inline-flex;align-items:center;gap:2px}
+.bt-thread-you{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:var(--bt-user);color:var(--bt-user-ink);font-size:10px;font-weight:600}
+.bt-thread-count{color:var(--bt-accent);font-weight:500}
+.bt-thread-time{font-size:11px;line-height:16px;color:var(--bt-ink-3)}
+.bt-group-thread-wrap{padding-left:30px}
+.bt-opener-thread{display:flex;justify-content:flex-end;margin-bottom:6px}
+.bt-utime-thread{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);cursor:pointer;opacity:0;transition:opacity .12s ease,background-color .12s ease,color .12s ease}
+.bt-utime-thread svg{width:13px;height:13px}
+.bt-urow:hover .bt-utime-thread,.bt-urow:focus-within .bt-utime-thread{opacity:1}
+.bt-utime-thread:hover{background:var(--bt-hover);color:var(--bt-ink)}
+@media (hover:none){.bt-utime-thread{opacity:.75}}
 .bt-gs-back{display:inline-flex;align-items:center;gap:4px;align-self:flex-start;border:0;background:none;color:var(--bt-accent);font:inherit;font-size:13px;line-height:18px;padding:2px 4px;border-radius:6px;cursor:pointer}
 .bt-gs-back:hover{background:var(--bt-hover)}
 .bt-gs-back-ico{display:inline-flex;transform:rotate(180deg)}

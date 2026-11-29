@@ -7,6 +7,7 @@ function lineOf(record) {
   const line: Record<string, any> = { seq: record.seq, time: record.time, text: record.text }
   if (record.botId !== undefined) line.botId = record.botId
   if (record.who !== undefined) line.name = record.who
+  if (Number.isInteger(record.threadId)) line.threadId = record.threadId
   return line
 }
 

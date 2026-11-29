@@ -87,7 +87,7 @@ export function apply(ctx) {
   const reactionStore = sharedMap(STORAGE.reactions)
   const seenStore = sharedMap(STORAGE.seen)
   let seenAt = seenStore.read()
-  const ui = createSource({ details: null, view: 'details', readOnlyPart: null, renaming: false, tab: null, side: null, newChat: null, exchange: null, menu: null, voice: null, palette: null, quote: null, paste: {}, pendingOpen: null, settings: null, memory: null, toast: null, signIn: null, renameAgent: null, unread: unreadStore.read(), reactions: reactionStore.read(), visits: {}, panelYield: false, leftDrawer: false, bootFailed: false, page: null })
+  const ui = createSource({ details: null, view: 'details', readOnlyPart: null, renaming: false, tab: null, side: null, thread: null, newChat: null, exchange: null, menu: null, voice: null, palette: null, quote: null, paste: {}, pendingOpen: null, settings: null, memory: null, toast: null, signIn: null, renameAgent: null, unread: unreadStore.read(), reactions: reactionStore.read(), visits: {}, panelYield: false, leftDrawer: false, bootFailed: false, page: null })
   const pages = createPages({
     alert: ({ page, text, onOpen }) => ui.set(state => ({ ...state, toast: { text, token: Date.now(), page, onOpen } })),
   })
@@ -113,7 +113,7 @@ export function apply(ctx) {
   }
   let expected = null
   const setPlain = (plain) => surface.set(state => (state.plain === plain ? state : { ...state, plain }))
-  const dropPanels = () => ui.set(state => (state.details || state.renaming ? { ...state, details: null, view: 'details', renaming: false, tab: null } : state))
+  const dropPanels = () => ui.set(state => (state.details || state.renaming ? { ...state, details: null, view: 'details', thread: null, renaming: false, tab: null } : state))
   const seenKey = id => roster.getSnapshot().byId?.[id]?.id ?? roster.getSnapshot().roomsById?.[id]?.id ?? id
   const leaveVisits = (ids) => {
     seenAt = seenStore.update(seen => noteLeft(seen, ids.map(seenKey), Date.now()), seenAt)
@@ -551,7 +551,7 @@ export function apply(ctx) {
       show(target)
     },
     openAgentSession: (sessionId) => {
-      ui.set(state => ({ ...clearFront(state), details: null, view: 'details', renaming: false, tab: null }))
+      ui.set(state => ({ ...clearFront(state), details: null, view: 'details', thread: null, renaming: false, tab: null }))
       setPlain(true)
       show(sessionId)
     },
@@ -641,7 +641,7 @@ export function apply(ctx) {
         return
       }
       if (mode === 'agent') {
-        ui.set(state => ({ ...state, details: null, view: 'details', settings: null, palette: null, groupSearch: null, newChat: null, menu: null, voice: null, exchange: null, memory: null, toast: null }))
+        ui.set(state => ({ ...state, details: null, view: 'details', thread: null, settings: null, palette: null, groupSearch: null, newChat: null, menu: null, voice: null, exchange: null, memory: null, toast: null }))
       }
       writeMode(mode)
       surface.set(state => ({ ...state, mode }))
@@ -671,6 +671,10 @@ export function apply(ctx) {
       ui.set(state => ({ ...state, reactions }))
     },
     clearUnread: id => writeUnread(id, false),
+    openGroupThread: (roomId, rootSeq) => {
+      if (!roomId || !Number.isInteger(rootSeq)) return
+      ui.set(state => ({ ...state, details: roomId, view: 'thread', thread: { roomId, rootSeq }, renaming: false, tab: null, panelYield: yieldBrowser(state) }))
+    },
   }
   if (browsers) {
     Object.assign(actions, {

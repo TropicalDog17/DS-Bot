@@ -311,7 +311,7 @@ export function install(rt) {
           return ok(await rt.usageView({ timeZone: typeof body.timeZone === 'string' ? body.timeZone.slice(0, 64) : undefined }))
         case 'room-progress': {
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
-          return ok([...rt.roomProgress.entries()].filter(([, entry]) => entry.roomId === (room?.id ?? body.roomId)).map(([callId, entry]) => ({ callId, replies: rt.groupRows(entry.roomId, entry.from), speaking: entry.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id) })))
+          return ok([...rt.roomProgress.entries()].filter(([, entry]) => entry.roomId === (room?.id ?? body.roomId) && entry.threadId === undefined).map(([callId, entry]) => ({ callId, replies: rt.groupRows(entry.roomId, entry.from), speaking: entry.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id) })))
         }
         case 'group-search': {
           await rt.load()
@@ -332,9 +332,34 @@ export function install(rt) {
           const to = body.to === undefined ? undefined : Number(body.to)
           if (room === undefined || !Number.isInteger(from) || (to !== undefined && !Number.isInteger(to))) return ok({ rows: [], open: false, speaking: [] })
           const view = rt.groupRowsView(room.id, from, to, typeof body.anchor === 'string' ? body.anchor : undefined)
-          const active = view.open && rt.roomActive(room.id)
-          const speaking = active ? [...rt.roomProgress.values()].filter(round => round.roomId === room.id).flatMap(round => round.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id)) : []
+          const active = view.open && rt.roomActive(room.id, undefined)
+          const speaking = active ? [...rt.roomProgress.values()].filter(round => round.roomId === room.id && round.threadId === undefined).flatMap(round => round.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id)) : []
           return ok({ ...view, active, speaking })
+        }
+        case 'group-thread-rows': {
+          await rt.load()
+          const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
+          const rootSeq = Number(body.rootSeq)
+          if (room === undefined || !Number.isInteger(rootSeq)) return fail('Unknown thread', 'bot/not-found')
+          const view = rt.groupThreadRowsView?.(room.id, rootSeq)
+          if (view === undefined) return fail('Message not found', 'bot/not-found')
+          const active = rt.roomActive(room.id, rootSeq)
+          const speaking = active ? [...rt.roomProgress.values()].filter(round => round.roomId === room.id && round.threadId === rootSeq).flatMap(round => round.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id)) : []
+          return ok({ ...view, active, speaking })
+        }
+        case 'group-thread-send': {
+          await rt.load()
+          const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
+          const rootSeq = Number(body.rootSeq)
+          if (room === undefined || !Number.isInteger(rootSeq)) return fail('Unknown thread', 'bot/not-found')
+          return ok(await rt.sendGroupThread(room.id, rootSeq, body.text, { mentions: body.mentions }))
+        }
+        case 'group-thread-stop': {
+          await rt.load()
+          const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
+          const rootSeq = Number(body.rootSeq)
+          if (room === undefined || !Number.isInteger(rootSeq)) return fail('Unknown thread', 'bot/not-found')
+          return ok({ stopped: rt.stopRoomRound(room.id, rootSeq) })
         }
         case 'create-bot': {
           await rt.bootstrap()
