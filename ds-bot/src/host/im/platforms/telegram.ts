@@ -15,9 +15,6 @@ const LOCAL_UPLOAD_BYTES = 2000 * 1024 * 1024
 const UPLOAD_TIMEOUT = 120_000
 const UPDATES = ['message', 'callback_query']
 const TOPIC_NAME_MAX = 128
-const ignoreUnchanged = (error) => {
-  if (!/TOPIC_NOT_MODIFIED/i.test(String(error?.message ?? ''))) throw error
-}
 
 const reason = (error) => {
   const text = [error, error?.cause].map(part => String(part?.message ?? part ?? '')).filter(Boolean).join(': ')
@@ -346,8 +343,6 @@ export default {
           if (typeof topic?.message_thread_id !== 'number') throw new Error('Telegram did not return the new topic')
           return topic.message_thread_id
         },
-        close: (base, thread) => call('closeForumTopic', { chat_id: base, message_thread_id: thread }).catch(ignoreUnchanged),
-        reopen: (base, thread) => call('reopenForumTopic', { chat_id: base, message_thread_id: thread }).catch(ignoreUnchanged),
       },
       stop: () => {
         stopped = true

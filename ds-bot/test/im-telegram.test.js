@@ -539,18 +539,14 @@ test('a topic chat key sends to its thread, and a deleted topic falls back to th
   } finally { api.close() }
 })
 
-test('topics are created, closed and reopened through the forum topic methods', async () => {
+test('a topic is created through createForumTopic with its name cut to Telegram\'s limit', async () => {
   const api = await fakeApi()
   try {
     api.replies.createForumTopic = () => ({ result: { message_thread_id: 77, name: 'x' } })
     const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
-    assert.equal(await handle.topics.create('-100', 'LIFE-7 · ' + 'x'.repeat(200)), 77)
+    assert.equal(await handle.topics.create('-100', 'IAM ' + 'x'.repeat(200)), 77)
     const create = api.calls.find(call => call.method === 'createForumTopic')
-    assert.equal(create.params.name.length, 128)
-    await handle.topics.close('-100', 77)
-    api.replies.reopenForumTopic = { error: 400, description: 'Bad Request: TOPIC_NOT_MODIFIED' }
-    await handle.topics.reopen('-100', 77)
-    assert.deepEqual(api.calls.filter(call => /ForumTopic$/.test(call.method)).map(call => call.method), ['createForumTopic', 'closeForumTopic', 'reopenForumTopic'])
+    assert.deepEqual([create.params.chat_id, create.params.name.length], ['-100', 128])
     handle.stop()
   } finally { api.close() }
 })

@@ -17,22 +17,28 @@ account is in it:
   that may manage topics, so that it sees all messages and can create topics.
 - **Home topic.** DS Bot creates a topic named after the Bot (for example "Chief") and says there
   that it is connected. It does not use General, which other tools and people already use.
-- **Card topics.** Every card that sends a line to IM gets a topic of its own, named
-  `<ticket key or card id> · <title>` (128 characters at most). The topic closes when the card is
-  done or cancelled and opens again when a line for that card arrives while the card is open.
+- **Project topics.** A card has an optional project (a short name such as "IAM"). Every project
+  that sends a line to IM gets a topic of its own, named after the project; the topic stays open.
+  Cards without a project use the home topic. A first version gave every card its own topic, which
+  made too many topics to follow; a project groups the cards the user thinks of together.
+- **A card's project.** The Bot names it when it opens or updates a card (`project`), reusing the
+  exact spelling of an existing project; an empty value clears it. A card opened without one takes
+  the project of an earlier card whose project matches its title prefix (`IAM: OTP mail` → "IAM").
+  The board shows it as `[IAM] title`.
 - **Where lines go.** While the Main Bot has a forum chat:
-  - board pushes with a card go to that card's topic; pushes without a card go to the home topic;
+  - board pushes with a card go to its project's topic; pushes without a card go to the home topic;
   - learning proposals, and question, approval and view cards that have no message of the user's
-    to follow, go to the home topic or to the card's topic;
-  - a card thread answering a message from the forum speaks in its card's topic, without the
-    `**Bot · card**:` label.
+    to follow, go to the home topic or to the card's project topic;
+  - a card thread answering a message from the forum speaks in its project's topic, labelled
+    `**Bot · <ticket key or short title>**:` because the topic holds several cards.
 
   The direct chat still gets the answers to messages written there.
-- **What the user writes.** In the home topic and in card topics no @mention is needed. A message
-  in a card topic is a note on that card, as a reply to a pushed line is today: it goes to the board,
-  else to the card's thread, else to the Main Bot, which is told what card the message is about. A
-  number there answers the topic's latest open card. General and other topics need an @mention,
-  and the answer goes back to the topic it came from.
+- **What the user writes.** In the home topic and in project topics no @mention is needed. A reply
+  to a pushed line is a note on that card, as in the direct chat: it goes to the board, else to the
+  card's thread, else to the Main Bot, which is told what card the message is about. Any other
+  message in a project topic goes to the Main Bot, which is told the project; a number answers the
+  latest open question there. General and other topics need an @mention, and the answer goes back
+  to the topic it came from.
 - **A deleted topic.** A send to a topic Telegram no longer has goes to General, and DS Bot
   forgets the topic. The next line makes a new one.
 
@@ -43,16 +49,15 @@ account is in it:
   messages, pushed-line ids, reply origins) carries the topic key as it is.
 - The Telegram adapter reads `is_topic_message` and `message_thread_id` and sends with
   `message_thread_id`. It ignores the `forum_topic_created` message that Telegram puts as the reply of
-  every message in a topic. Its handle has `topics.create`, `topics.close` and `topics.reopen`.
+  every message in a topic. Its handle has `topics.create`.
   An adapter without `topics` keeps today's behavior.
 - Topic ids live in the connection's IM runtime file (`im/<connection>.json`), by chat: the home
-  topic and one entry per card with its thread, Bot and whether it is closed. At most 300 card
-  topics are remembered; the oldest closed ones are forgotten first.
-- The board tells the host a card's title, key and whether it is open through
-  `dsBotNotes.onCardInfo`; closing a card thread asks the IM side to bring topics in line with
-  their cards.
+  topic and one entry per project (by lowercase name) with its name and thread. Entries left by the
+  per-card version are ignored.
+- The board tells the host a card's title, key, project and whether it is open through
+  `dsBotNotes.onCardInfo`.
 
 ## Not done
 
 - Other platforms have no topics; Feishu, DingTalk and WeCom keep the direct-chat behavior.
-- Group chats bound to a team group (room) do not get card topics.
+- Group chats bound to a team group (room) do not get project topics.

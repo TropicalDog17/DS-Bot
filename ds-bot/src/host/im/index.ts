@@ -16,7 +16,7 @@ const RUNTIME_SAVE_MS = 400
 const TYPING_MS = 4_000
 const NUMBERS = /^\s*\d+(\s+\d+)*\s*$/
 const PUSHED_MAX = 200
-const CARD_TOPICS_MAX = 300
+const CARD_LABEL_MAX = 48
 
 const secretField = key => key.replace(/[A-Z]/g, char => `_${char}`).toUpperCase()
 
@@ -42,7 +42,7 @@ export function install(rt) {
         unbound: 'This IM bot is not bound to a Bot yet; pick one in DS Bot Settings → IM.',
         unboundGroup: 'This group is not bound yet; pick a group or a Bot for it in DS Bot Settings → IM.',
         connected: `Connected — you can talk to ${values.target} now.`,
-        connectedForum: `Connected — talk to ${values.target} in this topic. Each board card gets a topic of its own; write there to reach the card.`,
+        connectedForum: `Connected — talk to ${values.target} in this topic. Each board project gets a topic of its own; reply to a card's line there to reach the card.`,
         stopped: 'Stopped.',
         idle: 'Nothing is running.',
         stale: 'This card was already answered.',
@@ -434,23 +434,23 @@ export function install(rt) {
   }
   const isForum = chat => chat?.kind === 'group' && chat.forum === true
 
-  // Forum topics: the chat's own Bot talks in a home topic, and each board card gets a
-  // topic of its own. The ids live in the runtime file, by chat and by card.
+  // Forum topics: the chat's own Bot talks in a home topic, and each board project gets a
+  // topic of its own. The ids live in the runtime file, by chat and by project.
   const topicApi = conn => runners.get(conn.id)?.handle?.topics
   const topicsOf = async (conn, base) => {
-    const data = (await runtimeOf(conn.id)).data
-    return data.topics[base] ??= { cards: {} }
+    const topics = (await runtimeOf(conn.id)).data.topics[base] ??= {}
+    topics.projects ??= {}
+    return topics
   }
   const knownTopics = (conn, base) => runtimes.get(conn.id)?.data.topics[base]
-  const cardOfTopic = (conn, chatKey) => {
+  const projectOfTopic = (conn, chatKey) => {
     const { base, thread } = splitTopicKey(chatKey)
     if (thread === undefined) return undefined
-    const found = Object.entries(knownTopics(conn, base)?.cards ?? {}).find(([, topic]: [string, any]) => topic.thread === thread)
-    return found === undefined ? undefined : { cardId: found[0], botId: (found[1] as any).botId }
+    return Object.values(knownTopics(conn, base)?.projects ?? {}).find((topic: any) => topic.thread === thread) as any
   }
   const isOwnTopic = (conn, chatKey) => {
     const { base, thread } = splitTopicKey(chatKey)
-    return thread !== undefined && (knownTopics(conn, base)?.home === thread || cardOfTopic(conn, chatKey) !== undefined)
+    return thread !== undefined && (knownTopics(conn, base)?.home === thread || projectOfTopic(conn, chatKey) !== undefined)
   }
   const creatingTopics = new Map<string, Promise<string>>()
   const onceTopic = (key, make: () => Promise<string>) => {
@@ -476,77 +476,45 @@ export function install(rt) {
       return base
     }
   })
-  const cardTopicName = (cardId) => {
-    const info = rt.cardInfo?.(cardId)
-    return [info?.key ?? cardId, info?.title].filter(Boolean).join(' · ')
-  }
-  const pruneCardTopics = (topics) => {
-    const ids = Object.keys(topics.cards)
-    if (ids.length <= CARD_TOPICS_MAX) return
-    const oldest = ids.filter(id => topics.cards[id].closed === true).sort((a, b) => topics.cards[a].at - topics.cards[b].at)
-    for (const id of oldest.slice(0, ids.length - CARD_TOPICS_MAX)) delete topics.cards[id]
-  }
-  const cardTopic = (conn, base, cardId, botId?) => onceTopic(`${conn.id}\u0000${base}\u0000${cardId}`, async () => {
+  const projectTopic = (conn, base, project) => onceTopic(`${conn.id}\u0000${base}\u0000${project.toLowerCase()}`, async () => {
     const topics = await topicsOf(conn, base)
+    const known = topics.projects[project.toLowerCase()]
+    if (known !== undefined) return topicKey(base, known.thread)
     const api = topicApi(conn)
-    const known = topics.cards[cardId]
-    if (known !== undefined) {
-      if (botId !== undefined && known.botId !== botId) {
-        known.botId = botId
-        scheduleWrite(conn.id)
-      }
-      if (known.closed === true && api !== undefined && rt.cardInfo?.(cardId)?.open !== false) {
-        await api.reopen(base, known.thread).catch(error => rt.warn('ds-bot: im topic not reopened: %s', rt.redactSecrets(reasonOf(error))))
-        known.closed = false
-        scheduleWrite(conn.id)
-      }
-      return topicKey(base, known.thread)
-    }
-    if (api === undefined) return base
+    if (api === undefined) return homeTopic(conn, base)
     try {
-      const thread = await api.create(base, cardTopicName(cardId))
-      topics.cards[cardId] = { thread, ...(botId === undefined ? {} : { botId }), at: Date.now() }
-      pruneCardTopics(topics)
+      const thread = await api.create(base, project)
+      topics.projects[project.toLowerCase()] = { name: project, thread, at: Date.now() }
       scheduleWrite(conn.id)
       return topicKey(base, thread)
     } catch (error) {
-      rt.warn('ds-bot: im card topic not created: %s', rt.redactSecrets(reasonOf(error)))
+      rt.warn('ds-bot: im project topic not created: %s', rt.redactSecrets(reasonOf(error)))
       return homeTopic(conn, base)
     }
   })
+  // A card's lines go to its project's topic; a card with no project stays in the home topic.
+  const cardTopic = (conn, base, cardId) => {
+    const project = cardId === undefined ? undefined : rt.cardInfo?.(cardId)?.project
+    return typeof project === 'string' && project !== '' ? projectTopic(conn, base, project) : homeTopic(conn, base)
+  }
   const forgetTopic = (conn, chatKey) => {
     const { base, thread } = splitTopicKey(chatKey)
     const topics = knownTopics(conn, base)
     if (topics === undefined || thread === undefined) return
     if (topics.home === thread) delete topics.home
-    for (const [cardId, topic] of Object.entries(topics.cards) as [string, any][]) if (topic.thread === thread) delete topics.cards[cardId]
+    for (const [name, topic] of Object.entries(topics.projects ?? {}) as [string, any][]) if (topic.thread === thread) delete topics.projects[name]
     scheduleWrite(conn.id)
   }
-  // Card topics follow their card: closed when it is finished, open again when it is not.
-  const sweepTopics = async () => {
-    for (const conn of Object.values(connections())) {
-      const api = topicApi(conn)
-      const data = runtimes.get(conn.id)?.data
-      if (api === undefined || data === undefined) continue
-      for (const [base, topics] of Object.entries(data.topics) as [string, any][]) {
-        for (const [cardId, topic] of Object.entries(topics.cards ?? {}) as [string, any][]) {
-          const open = rt.cardInfo?.(cardId)?.open
-          if (open === undefined || open === (topic.closed !== true)) continue
-          try {
-            await (open ? api.reopen : api.close)(base, topic.thread)
-            topic.closed = !open
-            scheduleWrite(conn.id)
-          } catch (error) {
-            rt.warn('ds-bot: im card topic not updated: %s', rt.redactSecrets(reasonOf(error)))
-          }
-        }
-      }
-    }
+  const cardLabel = (cardId) => {
+    const info = rt.cardInfo?.(cardId)
+    if (info?.key) return info.key
+    const title = String(info?.title ?? '')
+    return title === '' ? cardId : title.length > CARD_LABEL_MAX ? `${title.slice(0, CARD_LABEL_MAX - 1)}…` : title
   }
 
   // Where the Main Bot's own lines go without a message of the user's to answer: its
-  // forum chats when it has one (a card's line to that card's topic), else its direct chats.
-  const homeTargets = async (conn, { cardId, botId }: { cardId?: string; botId?: string } = {}) => {
+  // forum chats when it has one (a card's line to its project's topic), else its direct chats.
+  const homeTargets = async (conn, { cardId }: { cardId?: string } = {}) => {
     const main = mainBotId()
     if (main === undefined) return []
     const own = targetsOf(conn).filter(({ target }) => target?.botId === main)
@@ -555,19 +523,14 @@ export function install(rt) {
       return own.filter(({ chat }) => chat.kind === 'direct').map(({ chatKey, chat }) => ({ conn, chatKey, chat }))
     }
     const out = []
-    for (const { chatKey, chat } of forums) {
-      const key = cardId === undefined ? await homeTopic(conn, chatKey) : await cardTopic(conn, chatKey, cardId, botId)
-      out.push({ conn, chatKey: key, chat })
-    }
+    for (const { chatKey, chat } of forums) out.push({ conn, chatKey: await cardTopic(conn, chatKey, cardId), chat })
     return out
   }
-  // A card's lines that answer a message from a forum chat go to the card's topic.
+  // A card's lines that answer a message from a forum chat go to its project's topic.
   const placeOf = async (conn, chatKey, sessionId) => {
     const cardId = sessionId === undefined ? undefined : rt.cardOfSession?.(sessionId)
-    const chat = chatOf(conn, chatKey)
-    if (cardId === undefined || !isForum(chat)) return chatKey
-    const botId = rt.chatOwners.get(sessionId)
-    return cardTopic(conn, splitTopicKey(chatKey).base, cardId, botId)
+    if (cardId === undefined || !isForum(chatOf(conn, chatKey))) return chatKey
+    return cardTopic(conn, splitTopicKey(chatKey).base, cardId)
   }
   const cardTargets = async (conn, sessionId, { allowFallback = true } = {}) => {
     const reply = sessionId === undefined ? undefined : origin.deliveryOf(sessionId)
@@ -576,8 +539,7 @@ export function install(rt) {
       return [{ ...reply, chatKey: await placeOf(conn, reply.chatKey, sessionId) }]
     }
     if (!allowFallback) return []
-    const cardId = sessionId === undefined ? undefined : rt.cardOfSession?.(sessionId)
-    return homeTargets(conn, cardId === undefined ? {} : { cardId, botId: rt.chatOwners.get(sessionId) })
+    return homeTargets(conn, { cardId: sessionId === undefined ? undefined : rt.cardOfSession?.(sessionId) })
   }
 
   const rememberPush = async (id, messageId, entry) => {
@@ -624,7 +586,7 @@ export function install(rt) {
     let sent = 0
     for (const conn of Object.values(connections())) {
       if (!runners.has(conn.id)) continue
-      const targets = await homeTargets(conn, cardId === undefined ? {} : { cardId, botId })
+      const targets = await homeTargets(conn, { cardId })
       if (targets.length === 0 || !runners.has(conn.id)) continue
       if (cardKey !== undefined && choices !== undefined) {
         const data = await cardsOf(conn.id)
@@ -682,12 +644,6 @@ export function install(rt) {
     if (msg.replyTo === undefined || msg.replyTo === null || typeof msg.text !== 'string' || msg.text === '') return false
     const pushed = (await runtimeOf(conn.id)).data.pushed[String(msg.replyTo)]
     if (pushed === undefined) return false
-    return noteOnCard(conn, msg, body, pushed)
-  }
-  // The user's words about a card: a note on the card, else its thread; a pushed card
-  // with neither comes back to the caller for the Main Bot.
-  const noteOnCard = async (conn, msg, body, pushed) => {
-    if (typeof msg.text !== 'string' || msg.text === '') return false
     forgetRecentPush(conn.id, msg.chat.key, pushed.cardId)
     const requestId = `im:${conn.platform}:${randomUUID()}`
     origin.rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
@@ -893,11 +849,9 @@ export function install(rt) {
       return
     }
     if (await replyToLearning(conn, msg, body)) return
-    const topicCard = cardOfTopic(conn, msg.chat.key)
-    if (topicCard !== undefined && await answerByNumber(conn, msg, body)) return
-    const aboutCard = topicCard !== undefined ? await noteOnCard(conn, msg, body, topicCard) : await replyToPush(conn, msg, body)
+    const aboutCard = await replyToPush(conn, msg, body)
     if (aboutCard === true) return
-    if (topicCard === undefined && await answerByNumber(conn, msg, body)) return
+    if (await answerByNumber(conn, msg, body)) return
     if (target === undefined) {
       await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
       return
@@ -915,8 +869,11 @@ export function install(rt) {
       const pushedContext = aboutCard === false && target.botId !== undefined && target.botId === rt.state.mainBotIds?.[0]
         ? takeRecentPushes(conn.id, msg.chat.key)
         : []
+      const project = projectOfTopic(conn, msg.chat.key)?.name
       const textBody = aboutCard !== false
         ? `[A reply to your message about card ${aboutCard.cardId}] ${body}`
+        : project !== undefined
+          ? `[Written in the chat's topic for project ${project}] ${body}`
         : pushedContext.length > 0
           ? `[Recent board notifications shown to the user in this chat]\n${pushedContext.map(line => `- ${line}`).join('\n')}\n\n${body}`
           : body
@@ -1572,8 +1529,7 @@ export function install(rt) {
       : []
     if (items.length === 0 && files.length === 0) return
     const send = (chatKey) => {
-      const inCardTopic = cardId !== undefined && cardOfTopic(reply.conn, chatKey)?.cardId === cardId
-      const card = cardId === undefined || inCardTopic ? '' : `${rt.botOf(botId)?.name ?? '?'} · ${cardId}`
+      const card = cardId === undefined ? '' : `${rt.botOf(botId)?.name ?? '?'} · ${cardLabel(cardId)}`
       const label = card === '' ? '' : `**${card}**: `
       const chat = { key: chatKey, kind: reply.chat.kind, title: reply.chat.title }
       for (const item of items) {
@@ -1632,10 +1588,9 @@ export function install(rt) {
     void diffCards().then(settleGone).catch(() => {})
   })
 
-  const syncOrigins = async () => {
+  const syncOrigins = () => {
     origin.prune()
-    await sync()
-    await sweepTopics()
+    return sync()
   }
   let interval
   ctx.effect(() => {
@@ -1663,6 +1618,5 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  rt.imCardsChanged = () => { void sweepTopics().catch(error => rt.warn('ds-bot: im card topics not updated: %s', error)) }
   Object.assign(rt, { imView, imStatusView, imViaView: origin.viaView, imEndpoint, imPush, replyOrigin: origin })
 }
