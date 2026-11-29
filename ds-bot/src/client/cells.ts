@@ -106,10 +106,14 @@ function Bubble({ text, index, roster, selfId, actions, sessionId, msgKey, menti
   }
   const bubble = useRef(null)
   const area = foldArea(body, code, codeHead, actions)
+  const onContextMenu = openThread && typeof actions.openMessageMenu === 'function' ? (event) => {
+    event.preventDefault()
+    actions.openMessageMenu({ x: event.clientX, y: event.clientY, text: folded ? text : shown, sessionId, openThread })
+  } : undefined
   return h('div', { ref: row, className: 'bt-msg', onClick: tapTools },
     h('div', { className: 'bt-msg-line' },
       lead,
-      h('div', { ref: bubble, className: 'bt-bubble', 'data-folded': folded || undefined, 'data-text-interaction-source': textInteractionSource ? '' : undefined },
+      h('div', { ref: bubble, className: 'bt-bubble', 'data-folded': folded || undefined, 'data-text-interaction-source': textInteractionSource ? '' : undefined, onContextMenu },
         control ? h('div', { className: 'bt-fold-body' }, area) : area,
         control),
       h(ReplyGuide, { box: bubble, active: !live && !folded }),
@@ -968,17 +972,24 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useUi
   }
   const room = roster.roomsById[sessionId]
   const canThread = room !== undefined && typeof actions.openGroupThread === 'function'
+  const openerThreadAction = canThread && Number.isInteger(view?.openerSeq) ? () => actions.openGroupThread(sessionId, view.openerSeq) : undefined
   return h('div', { className: 'bt-group-replies' },
-    canThread && Number.isInteger(view?.openerSeq) && view?.openerThread?.count > 0
+    openerThreadAction
       ? h('div', { className: 'bt-opener-thread' },
-          h(ThreadBar, { thread: view.openerThread, roster, onOpen: () => actions.openGroupThread(sessionId, view.openerSeq) }))
+          view?.openerThread?.count > 0
+            ? h(ThreadBar, { thread: view.openerThread, roster, onOpen: openerThreadAction })
+            : h('button', { type: 'button', className: 'bt-opener-reply', 'aria-label': t('Reply in thread'), title: t('Reply in thread'), onClick: openerThreadAction }, h(ThreadIcon), h('span', null, t('Reply in thread'))))
       : null,
     stackReplies(replies).map(({ reply, index, texts, time, duration, claims, changes }) => {
       const bot = roster.byId[reply.botId] ?? { id: reply.botId, name: reply.name, color: reply.color ?? 'gray' }
       const openThread = canThread && Number.isInteger(reply.seq) ? () => actions.openGroupThread(sessionId, reply.seq) : undefined
       if (reply.kind === 'user') {
+        const onUserMenu = openThread && typeof actions.openMessageMenu === 'function' ? (event) => {
+          event.preventDefault()
+          actions.openMessageMenu({ x: event.clientX, y: event.clientY, text: reply.text, sessionId, openThread })
+        } : undefined
         return h('div', { key: `user-${index}`, className: 'bt-urow' },
-          h('div', { className: 'bt-ububble', 'data-text-interaction-source': '' }, h(MarkdownText, { text: reply.text, labels: mdLabels(), variant: 'compact' })),
+          h('div', { className: 'bt-ububble', 'data-text-interaction-source': '', onContextMenu: onUserMenu }, h(MarkdownText, { text: reply.text, labels: mdLabels(), variant: 'compact' })),
           reply.thread && openThread ? h(ThreadBar, { thread: reply.thread, roster, onOpen: openThread }) : null,
           (reply.via !== undefined || Number.isFinite(time) || openThread)
             ? h('div', { className: 'bt-utime', title: Number.isFinite(time) ? clockLabel(time) : undefined },

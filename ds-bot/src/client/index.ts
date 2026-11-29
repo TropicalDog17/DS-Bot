@@ -675,6 +675,9 @@ export function apply(ctx) {
       if (!roomId || !Number.isInteger(rootSeq)) return
       ui.set(state => ({ ...state, details: roomId, view: 'thread', thread: { roomId, rootSeq }, renaming: false, tab: null, panelYield: yieldBrowser(state) }))
     },
+    openMessageMenu: ({ x, y, text, sessionId, openThread }) => {
+      ui.set(state => ({ ...state, menu: { kind: 'message', id: `${sessionId ?? ''}:${x}:${y}`, x, y, text, sessionId, openThread } }))
+    },
   }
   if (browsers) {
     Object.assign(actions, {

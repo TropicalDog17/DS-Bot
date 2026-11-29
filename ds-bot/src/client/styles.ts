@@ -880,6 +880,9 @@ button:hover .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-side
 .bt-thread-time{font-size:11px;line-height:16px;color:var(--bt-ink-3)}
 .bt-group-thread-wrap{padding-left:30px}
 .bt-opener-thread{display:flex;justify-content:flex-end;margin-bottom:6px}
+.bt-opener-reply{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);font:inherit;font-size:11px;line-height:16px;cursor:pointer;opacity:.55;transition:opacity .12s ease,background-color .12s ease,color .12s ease}
+.bt-opener-reply svg{width:12px;height:12px}
+.bt-opener-reply:hover,.bt-opener-reply:focus-visible{opacity:1;background:var(--bt-hover);color:var(--bt-ink)}
 .bt-utime-thread{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);cursor:pointer;opacity:0;transition:opacity .12s ease,background-color .12s ease,color .12s ease}
 .bt-utime-thread svg{width:13px;height:13px}
 .bt-urow:hover .bt-utime-thread,.bt-urow:focus-within .bt-utime-thread{opacity:1}

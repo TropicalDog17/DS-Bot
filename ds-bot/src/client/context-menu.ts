@@ -3,7 +3,7 @@ import { isMuted, toggleMuted } from './notifications.ts'
 import { inkFill } from './inks.ts'
 import { isMainOf } from './sources.ts'
 import { currentPart } from './text.ts'
-import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SignOutIcon } from './icons.ts'
+import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SignOutIcon, ReplyIcon, ThreadIcon } from './icons.ts'
 import { BotMark, RoomAvatar } from './mark.ts'
 import { useEscape } from './overlay-hooks.ts'
 import { stepMenuFocus, useViewport, viewBottom } from './motion.ts'
@@ -47,6 +47,19 @@ export function ContextMenu({ menu, roster, actions, useWork, leaving = false })
     if (!box) return
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) })
   }, [menu.x, menu.y, tick])
+  if (menu.kind === 'message') {
+    const items: Array<[string, () => any, () => void]> = []
+    if (menu.openThread) items.push([t('Reply in thread'), ThreadIcon, () => menu.openThread()])
+    if (menu.sessionId && menu.text) items.push([t('Reply'), ReplyIcon, () => actions.quote(menu.sessionId, menu.text)])
+    if (menu.text) {
+      items.push([t('Copy'), CopyIcon, () => {
+        const selected = typeof window !== 'undefined' ? window.getSelection?.()?.toString().trim() : ''
+        void navigator.clipboard?.writeText(selected || menu.text)
+      }])
+    }
+    return h('div', { ref, className: 'bt-menu', role: 'menu', 'aria-label': t('Message actions'), 'data-leaving': leaving || undefined, style: place },
+      items.map(([label, Icon, run]) => h('button', { key: label, type: 'button', role: 'menuitem', onClick: () => { actions.closeMenu(); run() } }, h(Icon), h('span', { className: 'bt-menu-label' }, label))))
+  }
   if (menu.kind === 'agent' || menu.kind === 'agent-session') return h(AgentMenu, { menu, roster, actions, leaving })
   if (menu.kind === 'section' || menu.kind === 'section-add') return h(SectionMenu, { menu, roster, actions, leaving })
   const bot = roster.byId[menu.id]
