@@ -1,6 +1,7 @@
 export interface GroupOwner {
   botId: string
   roomId: string
+  threadId?: number
 }
 
 export interface PastOwner {
@@ -41,6 +42,7 @@ interface RoomLike {
   parts?: SegmentLike[]
   segments?: Record<string, SegmentLike[] | undefined>
   sessions?: Record<string, unknown>
+  threadSessions?: Record<string, Record<string, unknown> | undefined>
 }
 
 export interface SessionIndexState {
@@ -66,7 +68,7 @@ export interface SessionIndex {
   removeChat(sessionId: string): void
   archiveChat(sessionId: string, botId: string): void
   swapChatPart(currentId: string, nextId: string, botId: string): void
-  registerGroupMember(sessionId: string, botId: string, roomId: string): void
+  registerGroupMember(sessionId: string, botId: string, roomId: string, threadId?: number): void
   removeGroupMember(sessionId: string): void
   selfOf(sessionId: string | undefined): string | undefined
   isBotSession(sessionId: string | undefined): boolean
@@ -142,6 +144,14 @@ export function createSessionIndex(options: SessionIndexOptions = {}): SessionIn
         const sid = nonEmptyId(sessionId)
         if (sid !== undefined) groupOwners.set(sid, { botId, roomId })
       }
+      for (const [rawThreadId, byBot] of Object.entries(room.threadSessions ?? {})) {
+        const threadId = Number(rawThreadId)
+        if (!Number.isInteger(threadId) || byBot === undefined) continue
+        for (const [botId, sessionId] of Object.entries(byBot)) {
+          const sid = nonEmptyId(sessionId)
+          if (sid !== undefined) groupOwners.set(sid, { botId, roomId, threadId })
+        }
+      }
     }
   }
 
@@ -165,8 +175,8 @@ export function createSessionIndex(options: SessionIndexOptions = {}): SessionIn
     pastOwners.set(currentId, { botId })
   }
 
-  const registerGroupMember = (sessionId: string, botId: string, roomId: string): void => {
-    groupOwners.set(sessionId, { botId, roomId })
+  const registerGroupMember = (sessionId: string, botId: string, roomId: string, threadId?: number): void => {
+    groupOwners.set(sessionId, { botId, roomId, ...(threadId === undefined ? {} : { threadId }) })
   }
 
   const removeGroupMember = (sessionId: string): void => {

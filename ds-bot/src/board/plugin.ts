@@ -117,6 +117,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       reason: { type: 'string', description: 'cancel: why it stops' },
       question: { type: 'string', description: 'ask: what the user decides; Markdown' },
       options: { type: 'array', items: { type: 'string' }, description: 'ask: 2 to 6 short choices, each one line' },
+      threadId: { type: 'string', description: 'note or ask: root note id to reply inside a thread on the card' },
     },
     output,
     async execute(args, exec) {
@@ -208,7 +209,10 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     const roomId = sent?.where === 'group' ? payload.roomId : undefined
     const cardId = sent?.where === 'card' ? payload.cardId : undefined
     const saved = sent?.error === undefined
-      ? await store.change(data => board.user.sent(data.cards, card.id, { botId: payload.botId, roomId, cardId, since, requestId: sent?.requestId }))
+      ? await store.change(data => board.user.sent(data.cards, card.id, {
+        botId: payload.botId, roomId, cardId, since, requestId: sent?.requestId,
+        ...(payload.threadId === undefined ? {} : { threadId: payload.threadId }),
+      }))
       : sent
     if (saved.error !== undefined) {
       const message = `Saved on the card, but not sent: ${saved.error}`
@@ -235,8 +239,11 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     const working = {}
     for (const card of Object.values<any>(cards)) {
       if (!isOpen(card)) continue
-      const now = (card.awaiting === undefined ? undefined : live.current(card.awaiting, trace)) ?? running(card, trace)
-      if (now !== undefined) working[card.id] = now
+      const threadWaits = Object.values<any>(card.threadAwaiting ?? {})
+      const waitingNow = (card.awaiting === undefined ? undefined : live.current(card.awaiting, trace))
+        ?? threadWaits.map(entry => live.current(entry, trace)).find(Boolean)
+        ?? running(card, trace)
+      if (waitingNow !== undefined) working[card.id] = waitingNow
     }
     const bots = roster.bots()
     const readOnly = store.readOnly()
@@ -278,11 +285,14 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
         return store.change((data) => { data.settings = { ...data.settings, trace }; return {} })
       }
       case 'seen':
-        return store.change(data => board.user.seen(data.cards, String(body.id ?? '')))
+        return store.change(data => board.user.seen(data.cards, String(body.id ?? ''), typeof body.threadId === 'string' ? body.threadId : undefined))
       case 'cancel':
         return runUser(await store.change(data => settleWaits(data, board.user.cancel(data.cards, String(body.id ?? ''), body.reason), { finish: true })))
       case 'note':
-        return userNote(String(body.id ?? ''), body.text)
+        return userNote(String(body.id ?? ''), body.text, undefined, {
+          ...(typeof body.threadId === 'string' ? { threadId: body.threadId } : {}),
+          ...(Number.isInteger(body.rootIndex) ? { rootIndex: body.rootIndex } : {}),
+        })
       case 'pane':
         return readPane(String(body.id ?? ''), String(body.pane ?? ''))
       case 'file':
@@ -296,8 +306,8 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     const after = await run(result.card, result.effects, { requestId })
     return showError && after?.error !== undefined ? after : result
   }
-  async function userNote(id, text, requestId?) {
-    const result = await store.change(data => board.user.note(data.cards, id, text))
+  async function userNote(id, text, requestId?, threadRef?) {
+    const result = await store.change(data => board.user.note(data.cards, id, text, threadRef))
     return runUser(result, { requestId, showError: true })
   }
 

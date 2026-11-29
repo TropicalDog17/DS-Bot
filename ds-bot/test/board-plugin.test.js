@@ -301,7 +301,8 @@ test('a Bot asks the user with options: the card moves to Review and the pick co
   assert.match(await h.tool({ action: 'ask', question: 'Which **environment**?', options: [' Staging ', 'Production'] }),
     /^Asked on c_\w+: Staging \/ Production\. The user's pick reaches you as a note on the card\.\n.*\n.*latest note from Writer: Which \*\*environment\*\*\? \(options: Staging \/ Production\)/)
   const asked = h.cards()[0]
-  assert.deepEqual([asked.status, asked.unread, asked.notes.at(-1)], ['review', true, { at: asked.notes.at(-1).at, by: 'b', text: 'Which **environment**?', options: ['Staging', 'Production'] }])
+  assert.match(asked.notes.at(-1).id, /^n_[0-9a-f]{8}$/)
+  assert.deepEqual([asked.status, asked.unread, asked.notes.at(-1)], ['review', true, { id: asked.notes.at(-1).id, at: asked.notes.at(-1).at, by: 'b', text: 'Which **environment**?', options: ['Staging', 'Production'] }])
   await h.post('note', { id: card.id, text: 'Production' })
   assert.deepEqual(h.team.sent.at(-1), ['b', `Note on card ${card.id} "Deploy": Production`])
 })

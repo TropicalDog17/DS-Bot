@@ -2,7 +2,7 @@ import { createElement as h, memo as reactMemo, useCallback, useEffect, useLayou
 const memo = typeof reactMemo === 'function' ? reactMemo : (fn => fn)
 const useMemo = typeof reactUseMemo === 'function' ? reactUseMemo : (fn => fn())
 import { BotMark } from '../../client/mark.ts'
-import { ChevronLeftIcon, PlusIcon } from '../../client/icons.ts'
+import { ChevronLeftIcon, PlusIcon, ReplyIcon } from '../../client/icons.ts'
 import { useEscape } from '../../client/overlay-hooks.ts'
 import { clockLabel, elapsedLabel, relativeShort } from '../../client/text.ts'
 import { workPhrase } from '../../client/cells.ts'
@@ -229,7 +229,28 @@ const TraceFold = memo(function TraceFold({ trace, open }) {
     h(Trace, { steps, open }))
 })
 
-const Thread = memo(function Thread({ notes, roster, awaiting, worker, live, pick, busy }) {
+function ThreadBar({ replies, roster, unread, onOpen }) {
+  const botIds = []
+  let hasUser = false
+  for (const reply of replies) {
+    if (reply.by === undefined || reply.by === USER) hasUser = true
+    else if (!botIds.includes(reply.by) && botIds.length < 3) botIds.push(reply.by)
+  }
+  const latest = replies.at(-1)
+  const label = replies.length === 1 ? t('1 reply') : t('{count} replies', { count: replies.length })
+  return h('button', { type: 'button', className: 'bt-board-thread-bar', 'data-unread': unread || undefined, onClick: onOpen },
+    h('span', { className: 'bt-board-thread-marks' },
+      botIds.map(id => {
+        const bot = roster.byId?.[id]
+        return bot ? h(BotMark, { key: id, bot, size: 16 }) : null
+      }),
+      hasUser && botIds.length < 3 ? h('span', { className: 'bt-board-thread-you', 'aria-hidden': true }, t('Y')) : null),
+    h('span', { className: 'bt-board-thread-count' }, label),
+    latest?.at ? h('span', { className: 'bt-board-age' }, relativeShort(latest.at)) : null,
+    unread ? h('span', { className: 'bt-board-unread', 'aria-label': t('Unread') }) : null)
+}
+
+const Thread = memo(function Thread({ notes, roster, awaiting, worker, live, pick, busy, repliesByRoot, unreadThreads, onOpenThread }) {
   const cards = roster.board?.cards ?? {}
   const asked = notes.findLastIndex(note => Array.isArray(note.options) && note.options.length > 0)
   const answer = asked < 0 ? undefined : notes.slice(asked + 1).find(note => note.by === undefined || note.by === USER)
@@ -240,7 +261,12 @@ const Thread = memo(function Thread({ notes, roster, awaiting, worker, live, pic
     notes.map((note, index) => {
       const bot = note.by === undefined || note.by === USER ? undefined : roster.byId?.[note.by]
       const fromBot = note.by !== undefined && note.by !== USER
-      return h('li', { key: note.pendingId ?? index, className: 'bt-board-msg', 'data-by': fromBot ? 'bot' : 'user', 'data-pending': note.pending ? true : undefined },
+      const rootKey = note.id
+      const replies = rootKey && repliesByRoot ? (repliesByRoot.get(rootKey) ?? []) : []
+      const unread = Boolean(rootKey && Array.isArray(unreadThreads) && unreadThreads.includes(rootKey))
+      const canThread = onOpenThread !== undefined && !note.pending
+      const openHere = () => onOpenThread?.({ id: rootKey, rootIndex: note._rootIndex ?? index })
+      return h('li', { key: note.pendingId ?? note.id ?? index, className: 'bt-board-msg', 'data-by': fromBot ? 'bot' : 'user', 'data-pending': note.pending ? true : undefined },
         fromBot ? (bot ? h(BotMark, { bot, size: 24 }) : h('span', { className: 'bt-board-msg-mark', 'aria-hidden': true })) : null,
         h('div', { className: 'bt-board-msg-body' },
           fromBot ? h(TraceFold, { trace: note.trace, open }) : null,
@@ -248,7 +274,13 @@ const Thread = memo(function Thread({ notes, roster, awaiting, worker, live, pic
             ? h(BotText, { text: note.text, cards, className: 'bt-board-msg-text' })
             : h('span', { className: 'bt-board-msg-text' }, nameCards(note.text, cards)),
           index === asked ? h(Options, { options: note.options, picked: answer?.text, pick: answer === undefined ? pick : undefined, busy }) : null,
-          h('span', { className: 'bt-board-age' }, clockLabel(note.at ?? 0))))
+          replies.length > 0 && canThread ? h(ThreadBar, { replies, roster, unread, onOpen: openHere }) : null,
+          h('div', { className: 'bt-board-msg-foot' },
+            h('span', { className: 'bt-board-age' }, clockLabel(note.at ?? 0)),
+            canThread ? h('button', {
+              type: 'button', className: 'bt-board-reply-btn', 'aria-label': t('Reply in thread'), title: t('Reply in thread'),
+              onClick: openHere,
+            }, h(ReplyIcon), h('span', null, t('Reply'))) : null)))
     }),
     waiter ? h('li', { key: 'waiting', className: 'bt-board-msg bt-board-waiting', 'data-by': 'bot', 'aria-busy': true },
       h(BotMark, { bot: waiter, size: 24 }),
@@ -356,7 +388,7 @@ function fitComposer(node: HTMLTextAreaElement, canShrink = true) {
 
 const EMPTY_DRAFT = { typed: '', refused: [] as { seq: number; text: string }[] }
 
-export function CardDetail({ card, roster, actions, live, onOpenCard }) {
+export function CardDetail({ card, roster, actions, live, onOpenCard, activeThread = null, onOpenThread }) {
   const [draft, setDraft] = useState(EMPTY_DRAFT)
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState([])
@@ -370,10 +402,47 @@ export function CardDetail({ card, roster, actions, live, onOpenCard }) {
   const mountedCard = useRef(null)
   const follow = useRef(true)
   const notes = card.notes ?? []
-  const shownNotes = useMemo(() => (pending.length > 0 ? [...notes, ...pending] : notes), [notes, pending])
+  const { topNotes, repliesByRoot } = useMemo(() => {
+    const top = []
+    const map = new Map()
+    notes.forEach((note, index) => {
+      if (typeof note.threadId === 'string' && note.threadId !== '') {
+        const list = map.get(note.threadId) ?? []
+        list.push(note)
+        map.set(note.threadId, list)
+      } else {
+        top.push({ ...note, _rootIndex: index })
+      }
+    })
+    return { topNotes: top, repliesByRoot: map }
+  }, [notes])
+  const threadRoot = useMemo(() => {
+    if (activeThread === null) return undefined
+    if (typeof activeThread.id === 'string' && activeThread.id !== '') {
+      const byId = topNotes.find(note => note.id === activeThread.id)
+      if (byId !== undefined) return byId
+    }
+    return topNotes.find(note => note._rootIndex === activeThread.rootIndex)
+  }, [activeThread, topNotes])
+  const activeThreadId = threadRoot?.id ?? activeThread?.id
+  const activeThreadKey = activeThread === null ? null : (activeThreadId ?? `idx:${activeThread.rootIndex}`)
+  const shownNotes = useMemo(() => {
+    const matchingPending = pending.filter(entry => entry.threadKey === activeThreadKey)
+    if (activeThread === null) return matchingPending.length > 0 ? [...topNotes, ...matchingPending] : topNotes
+    const replies = activeThreadId ? (repliesByRoot.get(activeThreadId) ?? []) : []
+    return matchingPending.length > 0 ? [...replies, ...matchingPending] : replies
+  }, [activeThread, activeThreadId, activeThreadKey, topNotes, repliesByRoot, pending])
   const said = shownNotes.length
   const steps = live?.steps?.length ?? 0
-  const waiting = card.awaiting !== undefined || steps > 0
+  const activeAwaiting = activeThread === null
+    ? card.awaiting
+    : (activeThreadId ? card.threadAwaiting?.[activeThreadId] : undefined)
+  const waiting = activeAwaiting !== undefined || (activeThread === null && steps > 0)
+  useEffect(() => {
+    if (activeThreadId && Array.isArray(card.unreadThreads) && card.unreadThreads.includes(activeThreadId)) {
+      Promise.resolve(actions.boardSeen?.(card.id, activeThreadId)).catch(() => {})
+    }
+  }, [card.id, activeThreadId, card.unreadThreads])
   const text = [draft.typed, ...draft.refused.map(entry => entry.text)].filter(part => part !== '').join('\n\n')
   const line = noteText(text)
   const count = charCount(line)
@@ -447,11 +516,14 @@ export function CardDetail({ card, roster, actions, live, onOpenCard }) {
   const sendNote = useCallback((line, original?: string) => {
     const seq = ++pendingSeq.current
     const pendingId = `pending-${seq}`
-    const optimistic = { pendingId, pending: true, at: Date.now(), by: USER, text: line }
+    const threadTarget = activeThread === null
+      ? undefined
+      : (activeThreadId ? { threadId: activeThreadId } : { rootIndex: activeThread.rootIndex })
+    const optimistic = { pendingId, pending: true, threadKey: activeThreadKey, at: Date.now(), by: USER, text: line }
     follow.current = true
     setError('')
     setPending(list => [...list, optimistic])
-    Promise.resolve(actions.boardNote(card.id, line)).then(
+    Promise.resolve(actions.boardNote(card.id, line, threadTarget)).then(
       () => { setPending(list => list.filter(entry => entry.pendingId !== pendingId)) },
       (failure) => {
         setPending(list => list.filter(entry => entry.pendingId !== pendingId))
@@ -462,7 +534,7 @@ export function CardDetail({ card, roster, actions, live, onOpenCard }) {
         setError(String(failure?.message ?? failure))
       },
     )
-  }, [actions, card.id])
+  }, [actions, card.id, activeThread, activeThreadId, activeThreadKey])
   const handlePick = useCallback(option => sendNote(option), [sendNote])
   const send = () => {
     if (sendDisabled) return
@@ -483,8 +555,31 @@ export function CardDetail({ card, roster, actions, live, onOpenCard }) {
     const node = event.currentTarget
     follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 120
   }
+  const rootFromBot = threadRoot !== undefined && threadRoot.by !== undefined && threadRoot.by !== USER
+  const rootBot = rootFromBot ? roster.byId?.[threadRoot.by] : undefined
+  const replyCount = shownNotes.length
+  const replyDivider = replyCount === 1 ? t('1 reply') : t('{count} replies', { count: replyCount })
   return h('div', { className: 'bt-board-sheet-body', 'data-status': card.status },
-    h('div', { className: 'bt-board-detail', ref: scroller, onScroll: onDetailScroll, onClick: linkTap({ openCard: onOpenCard, openFile: setFile }) },
+    threadRoot !== undefined
+      ? h('div', { className: 'bt-board-detail bt-board-thread-view', ref: scroller, onScroll: onDetailScroll, onClick: linkTap({ openCard: onOpenCard, openFile: setFile }) },
+          h('div', { className: 'bt-board-thread-root', 'data-by': rootFromBot ? 'bot' : 'user' },
+            h('div', { className: 'bt-board-thread-root-head' },
+              rootFromBot
+                ? (rootBot ? h(BotMark, { bot: rootBot, size: 20 }) : null)
+                : null,
+              h('span', { className: 'bt-board-thread-root-who' }, rootFromBot ? (rootBot?.name ?? t('Bot')) : t('You')),
+              h('span', { className: 'bt-board-age' }, clockLabel(threadRoot.at ?? 0))),
+            rootFromBot
+              ? h(BotText, { text: threadRoot.text, cards: allCards, className: 'bt-board-thread-root-text' })
+              : h('div', { className: 'bt-board-thread-root-text' }, nameCards(threadRoot.text, allCards))),
+          h('div', { className: 'bt-board-thread-sep' }, h('span', null, replyDivider)),
+          h(Thread, {
+            notes: shownNotes, roster, awaiting: open ? activeAwaiting : undefined, worker: card.assignee,
+            live: open && activeAwaiting !== undefined ? live : undefined, busy,
+            pick: open ? handlePick : undefined,
+          }),
+          error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null)
+      : h('div', { className: 'bt-board-detail', ref: scroller, onScroll: onDetailScroll, onClick: linkTap({ openCard: onOpenCard, openFile: setFile }) },
       card.key ? (card.url
         ? h('a', { className: 'bt-board-key', href: card.url, target: '_blank', rel: 'noreferrer noopener' }, card.key)
         : h('span', { className: 'bt-board-key' }, card.key)) : null,
@@ -523,12 +618,15 @@ export function CardDetail({ card, roster, actions, live, onOpenCard }) {
       }, t('Cancel card')) : null,
       shownNotes.length > 0 || (open && steps > 0) ? h(Thread, {
         notes: shownNotes, roster, awaiting: open ? card.awaiting : undefined, worker: card.assignee, live: open ? live : undefined, busy,
-        pick: open ? handlePick : undefined,
+        pick: open ? handlePick : undefined, repliesByRoot, unreadThreads: card.unreadThreads, onOpenThread,
       }) : null,
       error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null),
     open ? h('div', { className: 'bt-board-sheet-foot bt-board-write' },
       h('textarea', {
-        ref: composer, className: 'bt-input', defaultValue: '', placeholder: t('Message'), 'aria-label': t('Message'), rows: 1, 'aria-invalid': excess > 0 || undefined,
+        ref: composer, className: 'bt-input', defaultValue: '',
+        placeholder: threadRoot !== undefined ? t('Reply in thread') : t('Message'),
+        'aria-label': threadRoot !== undefined ? t('Reply in thread') : t('Message'),
+        rows: 1, 'aria-invalid': excess > 0 || undefined,
         onChange: event => editDraft(event.target.value),
         onKeyDown: (event) => {
           if (event.key !== 'Enter' || !sendsOnEnter(roster.prefs) || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey
@@ -562,8 +660,8 @@ export function BoardScreen({ roster, actions, paneLeft = 0, leaving = false, fo
   const [dragging, setDragging] = useState(null)
   const [over, setOver] = useState(null)
   const close = useCallback(() => actions.closeBoard(), [])
-  const back = () => setSheet(null)
-  useEscape(() => (sheet !== null ? setSheet(null) : close()))
+  const back = () => setSheet(current => (current?.thread ? { card: current.card } : null))
+  useEscape(() => (sheet !== null ? back() : close()))
   const column = shown ?? leadColumn(columns)
   const card = sheet?.card === undefined ? undefined : roster.board?.cards?.[sheet.card]
   const read = card?.unread === true ? card.id : null
@@ -616,10 +714,14 @@ export function BoardScreen({ roster, actions, paneLeft = 0, leaving = false, fo
     sheet !== null ? h('div', { className: 'bt-board-sheet', role: 'dialog', 'aria-label': sheet.add ? t('Add card') : card?.title ?? t('Board') },
       h('div', { className: 'bt-board-sheet-head' },
         h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: back }, h(ChevronLeftIcon)),
-        sheet.add ? h('h3', null, t('Add card')) : null),
+        sheet.add ? h('h3', null, t('Add card')) : sheet.thread ? h('h3', null, t('Thread')) : null),
       sheet.add
         ? h(AddCard, { roster, actions, onDone: back })
-        : card !== undefined ? h(CardDetail, { key: card.id, card, roster, actions, live: roster.board?.live?.[card.id], onOpenCard: openCard }) : null) : null)
+        : card !== undefined ? h(CardDetail, {
+            key: card.id, card, roster, actions, live: roster.board?.live?.[card.id], onOpenCard: openCard,
+            activeThread: sheet.thread ?? null,
+            onOpenThread: thread => setSheet(current => (current ? { ...current, thread } : current)),
+          }) : null) : null)
 }
 
 export const BOARD_CSS = `
@@ -760,6 +862,25 @@ a.bt-board-key:hover{color:var(--bt-ink)}
 .bt-board-md table{display:block;max-width:100%;overflow-x:auto}
 .bt-board-md :is(img,video){max-width:100%;height:auto}
 .bt-board-msg .bt-board-age{padding:0 4px}
+.bt-board-msg-foot{display:flex;align-items:center;gap:6px;padding:0 4px}
+.bt-board-msg[data-by=user] .bt-board-msg-foot{flex-direction:row-reverse}
+.bt-board-reply-btn{flex:none;display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);font:inherit;font-size:11px;line-height:16px;cursor:pointer;opacity:0;transition:opacity .12s ease,background-color .12s ease,color .12s ease}
+.bt-board-reply-btn svg{width:12px;height:12px}
+.bt-board-msg:hover .bt-board-reply-btn,.bt-board-msg:focus-within .bt-board-reply-btn,.bt-board-reply-btn:focus-visible{opacity:1}
+.bt-board-reply-btn:hover{background:var(--bt-hover);color:var(--bt-ink)}
+@media (hover:none){.bt-board-reply-btn{opacity:.75}}
+.bt-board-thread-bar{display:inline-flex;align-items:center;gap:6px;padding:3px 8px 3px 4px;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color .12s ease,border-color .12s ease}
+.bt-board-thread-bar:hover{background:var(--bt-hover);border-color:var(--bt-line-2)}
+.bt-board-thread-marks{display:inline-flex;align-items:center;gap:2px}
+.bt-board-thread-you{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:var(--bt-user);color:var(--bt-user-ink);font-size:10px;font-weight:600}
+.bt-board-thread-count{color:var(--bt-accent);font-weight:500}
+.bt-board-thread-root{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card)}
+.bt-board-thread-root-head{display:flex;align-items:center;gap:6px}
+.bt-board-thread-root-who{font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink)}
+.bt-board-thread-root-text{font-size:14px;line-height:20px;color:var(--bt-ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.bt-board-thread-sep{display:flex;align-items:center;gap:8px;margin:4px 0 -4px;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
+.bt-board-thread-sep::after{content:'';flex:1;height:1px;background:var(--bt-line)}
+.bt-board-thread-view .bt-board-thread{margin-top:0;padding-top:8px;border-top:0}
 .bt-board-dots{display:flex;gap:4px;align-items:center;height:34px;padding:0 14px}
 .bt-board-dots>i{width:6px;height:6px;border-radius:50%;background:var(--bt-ink-3,currentColor);opacity:.4;animation:bt-board-dot 1.2s ease-in-out infinite}
 .bt-board-dots>i:nth-child(2){animation-delay:.15s}

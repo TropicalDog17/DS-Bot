@@ -43,12 +43,15 @@ function Line({ line, roster, terms, className }) {
     h('div', { className: 'bt-gs-line' }, marked(line.text, terms)))
 }
 
-function Detail({ hit, roster, terms, back }) {
+function Detail({ hit, roster, terms, back, openThread }) {
   return h('div', { className: 'bt-gs-detail' },
-    h('button', { type: 'button', className: 'bt-gs-back', onClick: back },
-      h('span', { className: 'bt-gs-back-ico', 'aria-hidden': true }, h(ChevronRightIcon)), t('Back to results')),
+    h('div', { className: 'bt-gs-detail-top' },
+      h('button', { type: 'button', className: 'bt-gs-back', onClick: back },
+        h('span', { className: 'bt-gs-back-ico', 'aria-hidden': true }, h(ChevronRightIcon)), t('Back to results')),
+      openThread ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: openThread }, t('Open thread')) : null),
     h('div', { className: 'bt-gs-meta' },
       h('span', { className: 'bt-gs-author' }, authorOf(hit, roster)),
+      Number.isInteger(hit.threadId) ? h('span', { className: 'bt-palette-badge' }, t('Thread')) : null,
       Number.isFinite(hit.time) ? h('span', { className: 'bt-gs-when' }, clockLabel(hit.time)) : null),
     h('div', { className: 'bt-gs-full' }, marked(hit.text, terms)),
     hit.before !== undefined || hit.after !== undefined
@@ -136,7 +139,12 @@ export function GroupSearch({ room, roster, token, actions }) {
     })
   }
   const body = picked !== null
-    ? h(Detail, { hit: picked, roster, terms, back: () => setPicked(null) })
+    ? h(Detail, {
+        hit: picked, roster, terms, back: () => setPicked(null),
+        openThread: Number.isInteger(picked.threadId) && typeof actions.openGroupThread === 'function'
+          ? () => { actions.openGroupThread(room.id, picked.threadId); close() }
+          : undefined,
+      })
     : text.length < MIN_QUERY
       ? h('div', { className: 'bt-palette-empty' },
         h('span', { className: 'bt-palette-empty-icon', 'aria-hidden': true }, h(SearchIcon)),
@@ -155,6 +163,7 @@ export function GroupSearch({ room, roster, token, actions }) {
           },
           h('div', { className: 'bt-gs-meta' },
             h('span', { className: 'bt-gs-author' }, authorOf(hit, roster)),
+            Number.isInteger(hit.threadId) ? h('span', { className: 'bt-palette-badge' }, t('Thread')) : null,
             Number.isFinite(hit.time) ? h('span', { className: 'bt-gs-when' }, clockLabel(hit.time)) : null),
           h('div', { className: 'bt-gs-snippet' }, marked(snippetOf(hit.text, terms), terms))))
   const current = answer?.query === text

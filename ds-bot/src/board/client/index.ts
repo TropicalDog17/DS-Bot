@@ -47,9 +47,9 @@ function BoardPage({ live, focus, call, close, paneLeft, leaving, prefsSource })
     boardAdd: card => act('add', card),
     boardMove: (id, status) => act('move', { id, status }),
     boardReassign: (id, assignee) => act('reassign', { id, assignee }),
-    boardNote: (id, text) => act('note', { id, text }),
+    boardNote: (id, text, thread?) => act('note', { id, text, ...(thread ?? {}) }),
     boardCancel: (id, reason) => act('cancel', { id, reason }),
-    boardSeen: id => act('seen', { id }),
+    boardSeen: (id, threadId?) => act('seen', { id, ...(threadId === undefined ? {} : { threadId }) }),
     boardTrace: trace => act('trace', { trace }),
     boardPane: (id, pane) => call('pane', { id, pane }),
     boardFile: (id, link) => call('file', { id, link }),
@@ -73,7 +73,7 @@ export function boardWatch(pages, { first, call, openMs = POLL_MS, liveMs = LIVE
   const source = createSource(first)
   let open = 0
   let focus = null
-  const waits = view => Object.values<any>(view?.cards ?? {}).some(card => card?.awaiting !== undefined) || Object.keys(view?.live ?? {}).length > 0
+  const waits = view => Object.values<any>(view?.cards ?? {}).some(card => card?.awaiting !== undefined || Object.keys(card?.threadAwaiting ?? {}).length > 0) || Object.keys(view?.live ?? {}).length > 0
   let waiting = waits(first)
   const told = new Set(unreadOf(first).map(entry => entry.key))
   const take = (view) => {
