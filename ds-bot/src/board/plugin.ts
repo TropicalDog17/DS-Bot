@@ -7,9 +7,9 @@ import { ACTIONS, BOT_STATUSES, createBoard, isOpen } from './cards.ts'
 import { NOTE_MAX, USER, isBlankNote, noteLengthError, noteText } from './card-fields.ts'
 import { LEVELS, createLive, levelOf } from './live.ts'
 import { openBoardStore } from './store.ts'
-import { createHerdr, createdPane, herdrBinary, paneCreation, panesIn } from './herdr.ts'
+import { createHerdr, closedPanes, createdPane, herdrBinary, paneCreation, panesIn } from './herdr.ts'
 import { WATCH_MS, idleNudge, idleStep, idleText, sweep } from './watch.ts'
-import { createPaneWaits } from './waits.ts'
+import { createPaneWaits, dropWaits } from './waits.ts'
 import { createPaneTeardown } from './teardown.ts'
 import { every } from './poller.ts'
 import { createPrs, ghBinary, prsOf } from './prs.ts'
@@ -19,6 +19,8 @@ const RULES_ORDER = 650
 const DIGEST_CARDS = 15
 const ADOPT_MS = 60_000
 const MERGE_POLL_MS = 5 * 60 * 1000
+const FINISHED_STATUS = new Set(['review', 'done', 'cancelled'])
+const EXIT_NONZERO = /\r?\n\[Command finished with exit code [1-9]\d*\]$/
 const COLUMN_NAME = { todo: 'Todo', active: 'In progress', review: 'Review', blocked: 'Blocked' }
 const MAIN_BOARD_RULES = [
   '## The board',
@@ -86,6 +88,14 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     return urls.filter((_url, index) => states[index] !== 'MERGED')
   }
 
+  const settleWaits = (data, result, { finish = false } = {}) => {
+    if (result.error !== undefined || result.card === undefined) return result
+    const { id, assignee } = result.card
+    if (finish || !isOpen(result.card)) dropWaits(data, wait => wait.cardId === id)
+    else dropWaits(data, wait => wait.cardId === id && wait.botId !== assignee)
+    return result
+  }
+
   const tool = defineTool({
     name: 'board',
     description: 'The user\'s work board, shared by the whole team. Put every piece of work on it so the user sees it without asking: open when you take it (or hand it to another Bot with a brief), update as it moves (status, progress, a PR link), complete with a one-line result (the card waits in Review for the user to accept it), cancel with a reason. When you need the user to decide, ask with a question and the options: the card shows them as buttons and the pick comes back as a note. note passes something on to a card\'s assignee. Works from any chat. show lists the board.',
@@ -120,7 +130,9 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       const unmerged = call.action === 'complete' ? await unmergedOf(board.prsFor(store.read().cards, call, owner.botId)) : []
       const imOrigin = (call.action === 'open' || call.action === 'note') ? await notes.carryOrigin?.(sessionId) : undefined
       const files = call.action === 'complete' ? takePresented(typeof call.id === 'string' && call.id.trim() !== '' ? call.id.trim() : owner.cardId) : []
-      const result = await store.change(data => board.bot(data.cards, call.action, owner.botId, owner.roomId, call, { sessionId, unmerged, imOrigin, files }))
+      const finish = call.action === 'complete' || call.action === 'cancel'
+        || (call.action === 'update' && FINISHED_STATUS.has(call.status))
+      const result = await store.change(data => settleWaits(data, board.bot(data.cards, call.action, owner.botId, owner.roomId, call, { sessionId, unmerged, imOrigin, files }), { finish }))
       if (result.error !== undefined) return result.error
       const after = await run(result.card, result.effects)
       return [result.said, after?.said, board.line(result.card, owner.botId)].filter(Boolean).join('\n')
@@ -252,9 +264,9 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       case 'add':
         return runUser(await store.change(data => board.user.add(data.cards, { title: body.title, key: body.key, url: body.url, assignee: body.assignee, status: body.status, brief: body.brief })))
       case 'move':
-        return runUser(await store.change(data => board.user.move(data.cards, String(body.id ?? ''), String(body.status ?? ''))))
+        return runUser(await store.change(data => settleWaits(data, board.user.move(data.cards, String(body.id ?? ''), String(body.status ?? '')), { finish: FINISHED_STATUS.has(String(body.status ?? '')) })))
       case 'reassign':
-        return runUser(await store.change(data => board.user.reassign(data.cards, String(body.id ?? ''), body.assignee)))
+        return runUser(await store.change(data => settleWaits(data, board.user.reassign(data.cards, String(body.id ?? ''), body.assignee))))
       case 'trace': {
         const trace = String(body.trace ?? '')
         if (!LEVELS.includes(trace)) return { error: 'Unknown level.', code: 'board/refused' }
@@ -263,7 +275,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       case 'seen':
         return store.change(data => board.user.seen(data.cards, String(body.id ?? '')))
       case 'cancel':
-        return runUser(await store.change(data => board.user.cancel(data.cards, String(body.id ?? ''), body.reason)))
+        return runUser(await store.change(data => settleWaits(data, board.user.cancel(data.cards, String(body.id ?? ''), body.reason), { finish: true })))
       case 'note':
         return userNote(String(body.id ?? ''), body.text)
       case 'pane':
@@ -319,9 +331,23 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       calls.delete(message.toolCallId)
       if (calls.size === 0) paneCalls.delete(sessionId)
       if (message.isError === true) return
-      const created = createdPane(command, textOf(message.content))
       const owner = identity.ownerOfSession(sessionId)
-      if (created === undefined || owner === undefined) return
+      if (owner === undefined) return
+      const outputText = textOf(message.content)
+      const closed = closedPanes(command)
+      if (closed.length > 0) {
+        if (EXIT_NONZERO.test(outputText.trim())) return
+        const panes = new Set(closed)
+        await store.change(draft => {
+          if (disposed || !dropWaits(draft, wait => wait.botId === owner.botId && panes.has(wait.pane))) {
+            return { error: 'No matching wait.' }
+          }
+          return {}
+        })
+        return
+      }
+      const created = createdPane(command, outputText)
+      if (created === undefined) return
       const { pane, terminal } = created
       const { botId, cardId } = owner
       await store.change(draft => {
@@ -337,7 +363,8 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     }
     if (event?.type !== 'tool/call') return
     const command = commandOf(data?.arguments)
-    if (data?.name === 'bash' && typeof data.callId === 'string' && paneCreation(command) !== undefined
+    if (data?.name === 'bash' && typeof data.callId === 'string'
+      && (paneCreation(command) !== undefined || closedPanes(command).length > 0)
       && identity.ownerOfSession(sessionId) !== undefined) {
       const calls = paneCalls.get(sessionId) ?? new Map()
       calls.set(data.callId, command)

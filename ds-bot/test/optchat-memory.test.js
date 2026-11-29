@@ -9,8 +9,8 @@ import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { closeNamespace, contextSource, openNamespace } from '../src/optchat/core.ts'
 import { importStore } from '../src/optchat/import.ts'
-import { buildAll, llmSummarizer } from '../src/optchat/summarize.ts'
-import { HISTORY_KIND, install } from '../src/optchat/plugin.ts'
+import { buildAll, llmSummarizer, trimUtf8 } from '../src/optchat/summarize.ts'
+import { HISTORY_KIND, MAX_RETRY_MS, install, retryDelay } from '../src/optchat/plugin.ts'
 
 const temp = t => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-'))
@@ -251,4 +251,30 @@ test('llmSummarizer requests compaction purpose and the lowest available reasoni
   const summarizeExplicit = llmSummarizer(makeLlm([{ id: 'off' }, { id: 'medium' }]), { provider: 'gateway', model: 'haiku', reasoningEffort: 'medium' })
   await summarizeExplicit('hello', 256)
   assert.equal(seen.at(-1).reasoningEffort, 'medium')
+})
+
+test('oversized UTF-8 summaries truncate cleanly instead of throwing into a retry storm', async t => {
+  const dir = join(temp(t), 'bot-vi')
+  const ns = openNamespace(dir)
+  t.after(() => closeNamespace(dir))
+  ns.append('user', 'Nhật ký rất dài '.repeat(60))
+  let calls = 0
+  const built = await buildAll(ns, async () => {
+    calls += 1
+    return 'Tóm tắt tiếng Việt hơi dài quá giới hạn byte cho một node. '.repeat(12)
+  }, { nodeBytes: 128, attempts: 3 })
+  assert.equal(built, 1)
+  assert.equal(calls, 3)
+  const saved = ns.node({ l: 0, i: 0 })
+  assert.ok(saved !== undefined)
+  assert.ok(Buffer.byteLength(saved.text, 'utf8') <= 128)
+  assert.ok(saved.text.startsWith('Tóm tắt tiếng Việt'))
+  assert.equal(trimUtf8('abc 😀😁😂', 8), 'abc 😀')
+})
+
+test('retryDelay backs off exponentially and caps at MAX_RETRY_MS', () => {
+  assert.equal(retryDelay(10_000, 1), 10_000)
+  assert.equal(retryDelay(10_000, 2), 20_000)
+  assert.equal(retryDelay(10_000, 3), 40_000)
+  assert.equal(retryDelay(10_000, 10), MAX_RETRY_MS)
 })

@@ -23,6 +23,18 @@ export const SHOWN_LINES = 40
 
 const states = until => (until.length === 1 ? until[0] : `${until.slice(0, -1).join(', ')} or ${until.at(-1)}`)
 
+export function dropWaits(data, predicate) {
+  if (data.waits === undefined) return false
+  let dropped = false
+  for (const [id, wait] of Object.entries<any>(data.waits)) {
+    if (!predicate(wait)) continue
+    delete data.waits[id]
+    dropped = true
+  }
+  if (Object.keys(data.waits).length === 0) delete data.waits
+  return dropped
+}
+
 export function addWait(waits: Record<string, any>, { pane, until, botId, roomId, cardId, note, id, at }: any) {
   const wanted = Array.isArray(until) && until.length > 0 ? [...new Set(until)] : WAIT_STATES
   const unknown = wanted.find(state => !WAIT_STATES.includes(state))

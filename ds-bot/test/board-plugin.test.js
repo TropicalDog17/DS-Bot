@@ -11,7 +11,7 @@ import { ACTIONS, createBoard, ticketKey, titleKey } from '../src/board/cards.ts
 import { PROGRESS_AFTER_MS, PROGRESS_PUSH_MS } from '../src/board/watch.ts'
 import { herdrSkillProvider } from '../src/board/skill.ts'
 import { KEPT_THINK_MAX, callAbout, keep, visibleThought } from '../src/board/live.ts'
-import { createHerdr, herdrBinary, panesIn } from '../src/board/herdr.ts'
+import { closedPanes, createHerdr, herdrBinary, panesIn } from '../src/board/herdr.ts'
 import { createPrs, ghBinary, prUrl, prsOf } from '../src/board/prs.ts'
 import { commandOf } from '../src/board/plugin.ts'
 import { ARM_MS, WAITS_PER_BOT, WAIT_MAX_MS, addWait, check, wakeText } from '../src/board/waits.ts'
@@ -1759,4 +1759,70 @@ test('a follow-up note from a Bot on a Review card wakes that Bot when the assig
   assert.match(h.team.delivered[1].text, /Done on Mat Bao/)
   assert.match(h.team.delivered[1].text, /\/tmp\/matbao\.png/)
   assert.equal(h.cards().find(entry => entry.id === id).replyToBot, undefined)
+})
+
+test('closedPanes extracts pane ids only from herdr pane close segments', () => {
+  assert.deepEqual(closedPanes('herdr pane close w1:p3V'), ['w1:p3V'])
+  assert.deepEqual(closedPanes('~/.local/bin/herdr pane close --force w1:p3V w1:p4V'), ['w1:p3V', 'w1:p4V'])
+  assert.deepEqual(closedPanes('H=~/.local/bin/herdr; $H pane close w1:p3V'), ['w1:p3V'])
+  assert.deepEqual(closedPanes('herdr agent read w1:p1T && herdr pane close w1:p3V'), ['w1:p3V'])
+  assert.deepEqual(closedPanes('herdr agent prompt w1:p1T "hi"'), [])
+  assert.deepEqual(closedPanes('pane close w1:p3V'), [])
+})
+
+test('moving a card to Review or reassigning it drops its waits so a gone pane does not wake the Bot', async (t) => {
+  const statuses = { 'w1:p3V': 'working', 'w1:p4V': 'working', 'w1:p5V': 'working' }
+  const herdr = { status: async pane => (pane in statuses ? { status: statuses[pane] } : { error: 'pane not found', gone: true }), read: async () => ({ text: '' }) }
+  const h = host(t, { herdr })
+  const wait = (args, sessionId) => h.registered.tools.find(entry => entry.name === 'wait_pane').execute(args, { agent: { id: sessionId } })
+
+  await h.tool({ action: 'open', title: 'Fix nightly panic', assignee: 'Writer', brief: 'Fix it.' }, 'a')
+  const [card] = h.cards()
+  const thread = `ct-${card.id}`
+  await wait({ pane: 'w1:p3V' }, thread)
+  await h.tool({ action: 'complete', id: card.id, result: 'Deployed rev 02139' }, thread)
+  delete statuses['w1:p3V']
+  const before = h.team.delivered.length
+  assert.deepEqual(await h.handle.waits.poll(), [])
+  assert.equal(h.team.delivered.length, before)
+
+  await h.post('move', { id: card.id, status: 'active' })
+  await h.tool({ action: 'update', id: card.id, status: 'review', need: 'Check nightly.' }, thread)
+  await wait({ pane: 'w1:p4V' }, thread)
+  assert.deepEqual(await h.handle.waits.poll(), [])
+  await h.tool({ action: 'update', id: card.id, progress: 'Follow-up check' }, thread)
+  statuses['w1:p4V'] = 'done'
+  assert.equal((await h.handle.waits.poll()).length, 1)
+
+  await h.tool({ action: 'update', id: card.id, status: 'active' }, thread)
+  await wait({ pane: 'w1:p5V' }, thread)
+  await h.tool({ action: 'update', id: card.id, assignee: 'Coder' }, 'b')
+  delete statuses['w1:p5V']
+  const afterReassign = h.team.delivered.length
+  assert.deepEqual(await h.handle.waits.poll(), [])
+  assert.equal(h.team.delivered.length, afterReassign)
+})
+
+test('a Bot closing a pane with herdr pane close drops its own wait without a gone wake', async (t) => {
+  const statuses = { 'w1:p3V': 'working' }
+  const herdr = { status: async pane => (pane in statuses ? { status: statuses[pane] } : { error: 'pane not found', gone: true }), read: async () => ({ text: '' }) }
+  const h = host(t, { herdr })
+  const wait = (args, sessionId) => h.registered.tools.find(entry => entry.name === 'wait_pane').execute(args, { agent: { id: sessionId } })
+  const runBash = async (sessionId, callId, command, { isError = false, text = '' } = {}) => {
+    h.emit('session/event', { id: sessionId }, { type: 'tool/call', data: { callId, name: 'bash', arguments: JSON.stringify({ command }) } })
+    h.emit('session/event', { id: sessionId }, { type: 'tool/result', data: { message: { toolCallId: callId, isError, content: [{ type: 'text', text }] } } })
+    await delay(10)
+  }
+
+  await wait({ pane: 'w1:p3V' }, 'b')
+  await wait({ pane: 'w1:p3V' }, 'c')
+
+  await runBash('b', 'k1', 'herdr pane close w1:p3V', { isError: true, text: 'failed' })
+  await runBash('b', 'k2', 'herdr pane close w1:p3V', { text: 'boom\n[Command finished with exit code 1]' })
+
+  await runBash('b', 'k3', 'herdr pane close w1:p3V', { text: '{"ok":true}\n[Command finished with exit code 0]' })
+  delete statuses['w1:p3V']
+  await h.handle.waits.poll()
+  assert.deepEqual(h.team.delivered.map(entry => entry.toId), ['c'])
+  assert.match(h.team.delivered[0].text, /^herdr pane w1:p3V is gone/)
 })

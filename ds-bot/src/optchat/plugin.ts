@@ -5,6 +5,8 @@ import { DEFAULTS, capResult, closeNamespace, openNamespace, utf8 } from './core
 import { buildAll, llmSummarizer } from './summarize.ts'
 
 export const HISTORY_KIND = 'optchat-history'
+export const MAX_RETRY_MS = 10 * 60_000
+export const retryDelay = (baseMs, streak) => Math.min(MAX_RETRY_MS, baseMs * 2 ** Math.min(Math.max(0, streak - 1), 6))
 const CONVERSATION = new Set(['user/message', 'assistant/message', 'tool/result'])
 const PENDING_PER_SESSION = 200
 const PENDING_SESSIONS = 64
@@ -50,6 +52,7 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
   const jobs = new Map()
   const timers = new Set<any>()
   const errors = new Map()
+  const failures = new Map()
   const stop = new AbortController()
 
   function space(botId) {
@@ -129,10 +132,14 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
           await buildAll(space(botId), summarize, { nodeBytes: settings.nodeBytes, attempts: settings.sizeAttempts, signal: stop.signal })
         } while (job.again && !stop.signal.aborted)
         errors.delete(botId)
+        failures.delete(botId)
       } catch (error) {
         errors.set(botId, error)
-        warn('optchat: summary for %s failed, retrying later: %s', botId, error?.message ?? error)
-        const timer = setTimeout(() => { timers.delete(timer); kick(botId) }, settings.retryMs)
+        const streak = (failures.get(botId) ?? 0) + 1
+        failures.set(botId, streak)
+        const waitMs = retryDelay(settings.retryMs, streak)
+        warn('optchat: summary for %s failed, retrying in %dms: %s', botId, waitMs, error?.message ?? error)
+        const timer = setTimeout(() => { timers.delete(timer); kick(botId) }, waitMs)
         timer.unref?.()
         timers.add(timer)
       } finally {

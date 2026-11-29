@@ -19,18 +19,37 @@ export function nextNode(ns) {
   return undefined
 }
 
+export function trimUtf8(text, maxBytes) {
+  if (utf8(text) <= maxBytes) return text
+  let bytes = 0
+  let end = 0
+  for (const ch of text) {
+    const size = utf8(ch)
+    if (bytes + size > maxBytes) break
+    bytes += size
+    end += ch.length
+  }
+  const cut = text.slice(0, end).trimEnd()
+  const spaced = cut.replace(/\s+\S*$/, '')
+  return spaced !== '' && utf8(spaced) >= Math.floor(maxBytes * 0.6) ? spaced : cut
+}
+
 export async function buildOne(ns, summarize, { nodeBytes = DEFAULTS.nodeBytes, attempts = DEFAULTS.sizeAttempts, signal }: any = {}) {
   const p = nextNode(ns)
   if (p === undefined) return undefined
   const source = ns.source(p)
   if (source === undefined) return undefined
   let text = p.l === 0 && utf8(source) <= nodeBytes ? source : undefined
+  let shortest
   for (let attempt = 0; text === undefined && attempt < attempts; attempt += 1) {
     const bytes = Math.floor(nodeBytes * (1 - attempt * 0.2))
     const out = String(await summarize(source, bytes, signal) ?? '').trim()
-    if (out !== '' && utf8(out) <= nodeBytes) text = out
+    if (out === '') continue
+    if (utf8(out) <= nodeBytes) text = out
+    else if (shortest === undefined || utf8(out) < utf8(shortest)) shortest = out
   }
-  if (text === undefined) throw new Error(`optchat: summary for ${p.start}+${p.n} stayed over ${nodeBytes} bytes`)
+  if (text === undefined && shortest !== undefined) text = trimUtf8(shortest, nodeBytes)
+  if (text === undefined || text === '') throw new Error(`optchat: summary for ${p.start}+${p.n} stayed over ${nodeBytes} bytes`)
   const node = { l: p.l, i: p.i, text }
   ns.saveNode(node)
   return node

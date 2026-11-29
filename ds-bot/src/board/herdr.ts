@@ -18,6 +18,17 @@ export function panesIn(command) {
   return [...new Set(text.match(PANE_ID) ?? [])]
 }
 
+export function closedPanes(command) {
+  const text = typeof command === 'string' ? command : ''
+  if (!HERDR.test(text) || !CLOSES.test(text)) return []
+  const ids = []
+  for (const part of text.split(/&&|\|\||[;\n|]/)) {
+    if (!CLOSES.test(part)) continue
+    ids.push(...(part.match(PANE_ID) ?? []))
+  }
+  return [...new Set(ids)]
+}
+
 // The binary: config.herdr, else the user's ~/.local/bin/herdr when it is there (a
 // service's PATH often lacks it), else herdr on the PATH.
 export function herdrBinary(config: any = {}, home = homedir()) {
