@@ -42,6 +42,7 @@
       [
         "expo-notifications",
         {
+          "icon": "./assets/notification-icon.png",
           "enableRemoteNotifications": false
         }
       ],

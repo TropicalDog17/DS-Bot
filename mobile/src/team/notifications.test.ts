@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { TeamState } from '../connection.ts'
-import { androidNotificationStatus, messageNotification, pendingNotifications, selectNotifications } from './notifications.ts'
+import { androidNotificationStatus, messageNotification, notificationEnableResult, notificationSwitchState, pendingNotifications, selectNotifications } from './notifications.ts'
 
 test('androidNotificationStatus reports runtime state on API 33+ and avoids misreporting below API 33', () => {
   // Below API 33 there is no POST_NOTIFICATIONS runtime permission, so system-disabled
@@ -41,12 +41,11 @@ test('new replies, questions, answerable approvals and pending secret requests n
   ])
 })
 
-test('foreground, disabled and visible conversations suppress notifications', () => {
+test('foreground and disabled suppress notifications', () => {
   const bot = messageNotification('boot', botReply)!
   const room = messageNotification('boot', roomReply)!
   assert.deepEqual(selectNotifications([bot, room], { ...background, background: false }), [])
   assert.deepEqual(selectNotifications([bot, room], { ...background, enabled: false }), [])
-  assert.deepEqual(selectNotifications([bot, room], { ...background, activeChat: bot.target }), [room])
 })
 
 test('duplicate notices and user messages are suppressed while a new boot can reuse a sequence', () => {
@@ -58,4 +57,18 @@ test('duplicate notices and user messages are suppressed while a new boot can re
   assert.deepEqual(selectNotifications([msg, newBoot], { ...background, seen: new Set([msg.key]) }), [newBoot])
   assert.equal(messageNotification('boot', { ...botReply, kind: 'done' }), undefined)
   assert.equal(messageNotification('boot', { ...roomReply, roomId: '' }), undefined)
+})
+
+test('a permission revoked in Android settings turns the switch off and clears the preference', () => {
+  assert.deepEqual(notificationSwitchState(true, false), { on: false, reset: true })
+  assert.deepEqual(notificationSwitchState(false, false), { on: false, reset: false })
+  assert.deepEqual(notificationSwitchState(true, true), { on: true, reset: false })
+})
+
+test('turning the switch on after refusing the permission stays off and explains how to allow it', () => {
+  assert.deepEqual(notificationEnableResult(false), {
+    on: false,
+    hint: 'Notifications are off for DS Bot. Allow notifications in Android settings to get updates in the background.',
+  })
+  assert.deepEqual(notificationEnableResult(true), { on: true })
 })

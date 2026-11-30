@@ -53,10 +53,9 @@ export function pendingNotifications(team: TeamState): PhoneNotification[] {
 
 export function selectNotifications(
   events: readonly PhoneNotification[],
-  { enabled, background, activeChat, seen }: {
+  { enabled, background, seen }: {
     enabled: boolean
     background: boolean
-    activeChat?: ChatTarget
     seen: ReadonlySet<string>
   },
 ): PhoneNotification[] {
@@ -64,8 +63,32 @@ export function selectNotifications(
   const added = new Set<string>()
   return events.filter(event => {
     if (event.own || seen.has(event.key) || added.has(event.key)) return false
-    if (activeChat?.kind === event.target.kind && activeChat.id === event.target.id) return false
     added.add(event.key)
     return true
   })
+}
+
+export interface NotificationSwitchState {
+  /** The switch position: notifications are on only when the preference and the system both allow them. */
+  on: boolean
+  /** A preference still says on while the system blocks notifications, so it must be written back as off. */
+  reset: boolean
+}
+
+// Android keeps the preference after the user revokes the permission in its settings,
+// so the switch reads the system permission instead of the stale preference.
+export function notificationSwitchState(preferredOn: boolean, allowed: boolean): NotificationSwitchState {
+  return { on: preferredOn && allowed, reset: preferredOn && !allowed }
+}
+
+export interface NotificationEnableResult {
+  on: boolean
+  /** Shown under the switch when the system refuses the permission the user just asked for. */
+  hint?: string
+}
+
+export function notificationEnableResult(allowed: boolean): NotificationEnableResult {
+  return allowed
+    ? { on: true }
+    : { on: false, hint: t('Notifications are off for DS Bot. Allow notifications in Android settings to get updates in the background.') }
 }

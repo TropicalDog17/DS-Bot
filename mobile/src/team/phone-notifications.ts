@@ -5,7 +5,9 @@ import { onPrefsChange, readPrefs, writePrefs } from '../store.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
 import { t } from '../ui/i18n.ts'
 import { useTeam } from './context.tsx'
-import { messageNotification, pendingNotifications, selectNotifications, type PhoneNotification } from './notifications.ts'
+import {
+  messageNotification, notificationSwitchState, pendingNotifications, selectNotifications, type PhoneNotification,
+} from './notifications.ts'
 
 const CHANNEL = 'dsbot-team-updates'
 const linkService = NativeModules.DSBotPhoneLink as { setEnabled(enabled: boolean): void } | undefined
@@ -18,13 +20,40 @@ function createChannel() {
   })
 }
 
+async function notificationsAllowed(): Promise<boolean> {
+  return (await Notifications.getPermissionsAsync()).granted
+}
+
+export interface PhoneNotificationAccess {
+  /** The Settings switch: the preference is on and the system allows notifications. */
+  on: boolean
+  /** The system allows notifications, whatever the preference says. */
+  allowed: boolean
+}
+
+// Settings and the app's resume both call this, so a permission revoked in Android
+// settings turns the switch off, clears the stale preference and stops the service.
+export async function syncPhoneNotifications(): Promise<PhoneNotificationAccess> {
+  const allowed = await notificationsAllowed()
+  const { on, reset } = notificationSwitchState((await readPrefs()).notifications === 'on', allowed)
+  if (reset) {
+    await writePrefs({ notifications: 'off' })
+    linkService?.setEnabled(false)
+  }
+  return { on, allowed }
+}
+
 export async function setPhoneNotifications(enabled: boolean): Promise<boolean> {
   if (enabled) {
     await createChannel()
-    const permission = await Notifications.getPermissionsAsync()
-    if (!permission.granted && !(await Notifications.requestPermissionsAsync()).granted) return false
+    if (!(await notificationsAllowed()) && !(await Notifications.requestPermissionsAsync()).granted) {
+      await writePrefs({ notifications: 'off' })
+      linkService?.setEnabled(false)
+      return false
+    }
   }
   await writePrefs({ notifications: enabled ? 'on' : 'off' })
+  linkService?.setEnabled(enabled)
   return true
 }
 
@@ -38,11 +67,10 @@ export function usePhoneNotifications(hostId: string) {
     const sync = async () => {
       const current = ++generation
       try {
-        const prefs = await readPrefs()
-        const allowed = prefs.notifications === 'on' && (await Notifications.getPermissionsAsync()).granted
+        const { on } = await syncPhoneNotifications()
         if (current !== generation) return
-        enabled.current = allowed
-        linkService?.setEnabled(allowed)
+        enabled.current = on
+        linkService?.setEnabled(on)
       } catch {
         if (current !== generation) return
         enabled.current = false
