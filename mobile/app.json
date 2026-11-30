@@ -38,6 +38,14 @@
         }
       ],
       "./plugins/android-release-signing.js",
+      "./plugins/android-foreground-service.js",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "enableRemoteNotifications": false
+        }
+      ],
       [
         "expo-build-properties",
         {

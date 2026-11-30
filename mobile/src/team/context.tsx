@@ -3,7 +3,7 @@ import type { PhoneIdentity, SavedComputer } from '../store.ts'
 import { listComputers } from '../store.ts'
 import * as SecureStore from 'expo-secure-store'
 import type { TeamState } from '../connection.ts'
-import { offline, useTeamLink } from './link.ts'
+import { offline, useTeamLink, type FeedHandler } from './link.ts'
 import { demoLink } from './demo.ts'
 
 export const DEMO = process.env.EXPO_PUBLIC_DSB_DEMO === '1'
@@ -17,7 +17,7 @@ export interface TeamCtx {
   refresh?: () => void
   computer: SavedComputer | null
   hello?: { api: number | null; capabilities: string[]; boot: string; seq: number } | null
-  onFeed?: (handler: (event: string, data: any) => void) => () => void
+  onFeed?: (handler: FeedHandler) => () => void
 }
 
 const Ctx = createContext<TeamCtx>({ team: null, online: false, error: null, call: async () => { throw offline() }, computer: null })

@@ -1,7 +1,8 @@
 import { Children, Fragment, useCallback, useEffect, useState } from 'react'
-import { AppState, Linking, PermissionsAndroid, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native'
+import { AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native'
 import { useTeam } from '../team/context.tsx'
-import { androidNotificationStatus } from '../team/notifications.ts'
+import { androidNotificationStatus, notificationEnableResult } from '../team/notifications.ts'
+import { setPhoneNotifications, syncPhoneNotifications } from '../team/phone-notifications.ts'
 import { t } from '../ui/i18n.ts'
 import { ChevronRightIcon } from '../ui/icons.tsx'
 import { readPrefs, writePrefs } from '../store.ts'
@@ -65,28 +66,47 @@ export function Settings({ navigation }: { navigation?: any }) {
   const [prefs, setPrefs] = useState<Record<string, string>>({})
   const androidSdk = Platform.OS === 'android' ? Number(Platform.Version) : 0
   const [notifAllowed, setNotifAllowed] = useState(false)
-  const refreshNotif = useCallback(() => {
-    if (Platform.OS !== 'android' || androidSdk < 33) return
-    void PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).then(setNotifAllowed, () => {})
-  }, [androidSdk])
+  const [notificationsOn, setNotificationsOn] = useState(false)
+  const [notificationHint, setNotificationHint] = useState<string | undefined>(undefined)
+  const [updatingNotifications, setUpdatingNotifications] = useState(false)
+  const [notificationError, setNotificationError] = useState(false)
+  const refreshNotifications = useCallback(() => {
+    if (Platform.OS !== 'android') return
+    void syncPhoneNotifications().then(access => {
+      setNotificationsOn(access.on)
+      setNotifAllowed(access.allowed)
+      setNotificationHint(undefined)
+    }, () => setNotificationsOn(false))
+  }, [])
   useEffect(() => {
     void readPrefs().then(setPrefs)
-    refreshNotif()
+    refreshNotifications()
     if (Platform.OS !== 'android') return
-    const sub = AppState.addEventListener('change', next => { if (next === 'active') refreshNotif() })
+    const sub = AppState.addEventListener('change', next => { if (next === 'active') refreshNotifications() })
     return () => sub.remove()
-  }, [refreshNotif])
+  }, [refreshNotifications])
   const set = (key: string, value: string) => { const next = { ...prefs, [key]: value }; setPrefs(next); void writePrefs({ [key]: value }) }
   const openNotifications = () => {
-    if (Platform.OS !== 'android') return
-    if (notifAllowed || androidSdk < 33) { void Linking.openSettings(); return }
-    void PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).then(result => {
-      if (result === PermissionsAndroid.RESULTS.GRANTED) setNotifAllowed(true)
-      else if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) void Linking.openSettings()
-    }, () => void Linking.openSettings())
+    if (Platform.OS === 'android') void Linking.openSettings()
   }
   const theme = prefs.theme ?? 'system'
   const notifStatus = androidNotificationStatus(androidSdk, notifAllowed)
+  const toggleNotifications = async (on: boolean) => {
+    setUpdatingNotifications(true)
+    setNotificationError(false)
+    setNotificationHint(undefined)
+    try {
+      if (!(await setPhoneNotifications(on)) && on) setNotificationHint(notificationEnableResult(false).hint)
+      const access = await syncPhoneNotifications()
+      setNotificationsOn(access.on)
+      setNotifAllowed(access.allowed)
+      setPrefs(await readPrefs())
+    } catch {
+      setNotificationError(true)
+    } finally {
+      setUpdatingNotifications(false)
+    }
+  }
   return (
     <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
       <Section label={t('Phone')}>
@@ -94,7 +114,14 @@ export function Settings({ navigation }: { navigation?: any }) {
         <Choice label={t('Appearance')} value={theme as 'system' | 'light' | 'dark'} onPick={next => set('theme', next)}
           options={[{ id: 'system', label: t('System') }, { id: 'light', label: t('Light') }, { id: 'dark', label: t('Dark') }]} />
         <Row label={t('In-app banners')} end={<Switch value={prefs.banners !== 'off'} onValueChange={on => set('banners', on ? 'on' : 'off')} trackColor={{ false: p.line2, true: p.accent }} thumbColor={p.knob} />} />
-        {Platform.OS === 'android' ? <Row label={t('Notifications')} value={notifStatus !== undefined ? t(notifStatus) : undefined} onPress={openNotifications} /> : null}
+        {Platform.OS === 'android' ? <Row label={t('Background notifications')} end={<Switch accessibilityLabel={t('Background notifications')} value={notificationsOn} disabled={updatingNotifications} onValueChange={on => void toggleNotifications(on)} trackColor={{ false: p.line2, true: p.accent }} thumbColor={p.knob} />} /> : null}
+        {notificationHint !== undefined ? (
+          <Pressable accessibilityRole="button" onPress={openNotifications} style={{ paddingHorizontal: 16, paddingVertical: 10 }}>
+            <Text style={[typeScale.small, { color: p.ink2 }]}>{notificationHint}</Text>
+          </Pressable>
+        ) : null}
+        {Platform.OS === 'android' ? <Row label={t('System notification settings')} value={notifStatus !== undefined ? t(notifStatus) : undefined} onPress={openNotifications} /> : null}
+        {notificationError ? <Row label={t('Could not update background notifications. Try again.')} /> : null}
       </Section>
       {/* The desktop settings pages, in the desktop's order. */}
       <Section label={t('Team')}>

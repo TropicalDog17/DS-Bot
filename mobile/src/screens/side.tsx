@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTeam } from '../team/context.tsx'
+import { useAppActive } from '../ui/app-active.ts'
 import { t } from '../ui/i18n.ts'
 import { ArrowUpIcon, ChevronLeftIcon, CloseIcon } from '../ui/icons.tsx'
 import { radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
@@ -16,6 +17,7 @@ export function Side({ bot, sessionId, navigation }: { bot: Bot; sessionId: stri
   const { p, dark } = useTheme()
   const insets = useSafeAreaInsets()
   const { team, call } = useTeam()
+  const active = useAppActive()
   const [openId, setOpenId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -43,10 +45,10 @@ export function Side({ bot, sessionId, navigation }: { bot: Bot; sessionId: stri
   // While an answer streams, keep asking for fresh state; the link's own poll
   // refreshes team on revision, this just shortens the gap.
   useEffect(() => {
-    if (!running) return
+    if (!running || !active) return
     const timer = setInterval(() => { void call('state', { since: -1 }).catch(() => {}) }, 1500)
     return () => clearInterval(timer)
-  }, [running, call])
+  }, [running, active, call])
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: p.main }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={insets.top}>
       <View style={{ paddingTop: insets.top }}>

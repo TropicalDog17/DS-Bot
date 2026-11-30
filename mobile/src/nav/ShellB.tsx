@@ -1,12 +1,14 @@
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native'
-import { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Dimensions, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { ActivityIndicator, AppState, Dimensions, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as SecureStore from 'expo-secure-store'
-import { onPrefsChange, readPrefs } from '../store.ts'
+import { clearLastNotificationResponse, DEFAULT_ACTION_IDENTIFIER, useLastNotificationResponse } from 'expo-notifications'
+import { listComputers, onPrefsChange, readPrefs } from '../store.ts'
 import { Drawer, useDrawer } from './Drawer.tsx'
-import { useTeam } from '../team/context.tsx'
+import { DEMO, useTeam } from '../team/context.tsx'
+import { notificationDestination, usePhoneNotifications } from '../team/phone-notifications.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { t } from '../ui/i18n.ts'
 import { shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
@@ -25,6 +27,7 @@ import type { Bot, Room } from '../connection.ts'
 import { pendingCountOf } from './pending.ts'
 import { activeChatTarget, openChat } from './open-chat.ts'
 import { Sheet, SheetHeader } from './sheet.tsx'
+import { ComputersCtx } from './computers.ts'
 
 const Stack = createNativeStackNavigator()
 const LAST_KEY = 'dsbot.lastChat'
@@ -264,7 +267,7 @@ function NoticeBanner() {
     if (onFeed === undefined) return
     let seq = 0
     return onFeed((event, data) => {
-      if (event !== 'notice' || !NOTICE_BANNER_KINDS.has(String(data?.kind ?? '')) || !banners.current) return
+      if (event !== 'notice' || AppState.currentState === 'background' || !NOTICE_BANNER_KINDS.has(String(data?.kind ?? '')) || !banners.current) return
       const target: ChatTarget = data.roomId !== undefined && data.roomId !== null
         ? { kind: 'room', id: data.roomId }
         : { kind: 'bot', id: data.botId ?? '' }
@@ -291,6 +294,40 @@ function NoticeBanner() {
   )
 }
 
+function PhoneNotifications({ hostId }: { hostId: string }) {
+  const { switchTo } = useContext(ComputersCtx)
+  const drawer = useDrawer()
+  const navigation = useNavigation<NavigationProp<ParamListBase>>()
+  const response = useLastNotificationResponse()
+  usePhoneNotifications(hostId)
+
+  useEffect(() => {
+    if (response?.actionIdentifier !== DEFAULT_ACTION_IDENTIFIER) return
+    const destination = notificationDestination(response.notification.request.content.data)
+    if (destination === undefined) return
+    if (destination.hostId !== hostId) {
+      let cancelled = false
+      void listComputers().then(({ computers }) => {
+        if (cancelled) return
+        if (computers.some(computer => computer.hostDeviceId === destination.hostId)) switchTo(destination.hostId)
+        else clearLastNotificationResponse()
+      }).catch(() => {})
+      return () => { cancelled = true }
+    }
+    const open = () => {
+      if (!navigation.getState()?.routes.length) return false
+      drawer.close()
+      openChat(navigation, destination.target)
+      clearLastNotificationResponse()
+      return true
+    }
+    if (open()) return
+    const unsubscribe = navigation.addListener('state', () => { if (open()) unsubscribe() })
+    return unsubscribe
+  }, [response, hostId, navigation, drawer, switchTo])
+  return null
+}
+
 // The chat is the base. Details of a Bot or group push in from the side, with a
 // back button and the back swipe; Settings, Needs you and the two Create forms slide
 // up as sheets with Done or Cancel.
@@ -298,6 +335,7 @@ const PUSH = Platform.OS === 'android' ? 'slide_from_right' as const : 'default'
 const RISE = Platform.OS === 'android' ? 'slide_from_bottom' as const : 'default' as const
 function Inner({ initial }: { initial: ChatTarget | null }) {
   const { dark, p } = useTheme()
+  const { computer } = useTeam()
   return (
     <View style={{ flex: 1 }}>
     <NoticeBanner />
@@ -321,6 +359,7 @@ function Inner({ initial }: { initial: ChatTarget | null }) {
         <Stack.Screen name="NewGroup" component={NewGroup} />
       </Stack.Group>
     </Stack.Navigator>
+    {Platform.OS === 'android' && !DEMO && computer !== null ? <PhoneNotifications hostId={computer.hostDeviceId} /> : null}
     </View>
   )
 }
