@@ -12,6 +12,10 @@ import {
 const CHANNEL = 'dsbot-team-updates'
 const linkService = NativeModules.DSBotPhoneLink as { setEnabled(enabled: boolean): void } | undefined
 
+function setLink(enabled: boolean, linked: boolean) {
+  linkService?.setEnabled(enabled && linked)
+}
+
 function createChannel() {
   return Notifications.setNotificationChannelAsync(CHANNEL, {
     name: t('Team updates'),
@@ -33,27 +37,27 @@ export interface PhoneNotificationAccess {
 
 // Settings and the app's resume both call this, so a permission revoked in Android
 // settings turns the switch off, clears the stale preference and stops the service.
-export async function syncPhoneNotifications(): Promise<PhoneNotificationAccess> {
+export async function syncPhoneNotifications(linked: boolean): Promise<PhoneNotificationAccess> {
   const allowed = await notificationsAllowed()
   const { on, reset } = notificationSwitchState((await readPrefs()).notifications === 'on', allowed)
   if (reset) {
     await writePrefs({ notifications: 'off' })
-    linkService?.setEnabled(false)
+    setLink(false, linked)
   }
   return { on, allowed }
 }
 
-export async function setPhoneNotifications(enabled: boolean): Promise<boolean> {
+export async function setPhoneNotifications(enabled: boolean, linked: boolean): Promise<boolean> {
   if (enabled) {
     await createChannel()
     if (!(await notificationsAllowed()) && !(await Notifications.requestPermissionsAsync()).granted) {
       await writePrefs({ notifications: 'off' })
-      linkService?.setEnabled(false)
+      setLink(false, linked)
       return false
     }
   }
   await writePrefs({ notifications: enabled ? 'on' : 'off' })
-  linkService?.setEnabled(enabled)
+  setLink(enabled, linked)
   return true
 }
 
@@ -67,14 +71,15 @@ export function usePhoneNotifications(hostId: string) {
     const sync = async () => {
       const current = ++generation
       try {
-        const { on } = await syncPhoneNotifications()
+        // ShellB mounts this hook only for a paired, non-demo computer.
+        const { on } = await syncPhoneNotifications(true)
         if (current !== generation) return
         enabled.current = on
-        linkService?.setEnabled(on)
+        setLink(on, true)
       } catch {
         if (current !== generation) return
         enabled.current = false
-        linkService?.setEnabled(false)
+        setLink(false, true)
       }
     }
     void sync()
@@ -85,7 +90,7 @@ export function usePhoneNotifications(hostId: string) {
       unsubscribe()
       appState.remove()
       enabled.current = false
-      linkService?.setEnabled(false)
+      setLink(false, true)
     }
   }, [])
 

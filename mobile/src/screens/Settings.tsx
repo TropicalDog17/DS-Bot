@@ -1,7 +1,7 @@
 import { Children, Fragment, useCallback, useEffect, useState } from 'react'
 import { AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native'
-import { useTeam } from '../team/context.tsx'
-import { androidNotificationStatus, notificationEnableResult } from '../team/notifications.ts'
+import { useTeam, DEMO } from '../team/context.tsx'
+import { androidNotificationStatus, keepNotificationHint, notificationEnableResult, phoneLinkActive } from '../team/notifications.ts'
 import { setPhoneNotifications, syncPhoneNotifications } from '../team/phone-notifications.ts'
 import { t } from '../ui/i18n.ts'
 import { ChevronRightIcon } from '../ui/icons.tsx'
@@ -63,6 +63,7 @@ function Section({ label, children }: { label: string; children: React.ReactNode
 export function Settings({ navigation }: { navigation?: any }) {
   const { p } = useTheme()
   const { team, computer } = useTeam()
+  const linked = phoneLinkActive(DEMO, computer)
   const [prefs, setPrefs] = useState<Record<string, string>>({})
   const androidSdk = Platform.OS === 'android' ? Number(Platform.Version) : 0
   const [notifAllowed, setNotifAllowed] = useState(false)
@@ -72,12 +73,12 @@ export function Settings({ navigation }: { navigation?: any }) {
   const [notificationError, setNotificationError] = useState(false)
   const refreshNotifications = useCallback(() => {
     if (Platform.OS !== 'android') return
-    void syncPhoneNotifications().then(access => {
+    void syncPhoneNotifications(linked).then(access => {
       setNotificationsOn(access.on)
       setNotifAllowed(access.allowed)
-      setNotificationHint(undefined)
+      setNotificationHint(hint => keepNotificationHint(hint, access.allowed))
     }, () => setNotificationsOn(false))
-  }, [])
+  }, [linked])
   useEffect(() => {
     void readPrefs().then(setPrefs)
     refreshNotifications()
@@ -96,8 +97,8 @@ export function Settings({ navigation }: { navigation?: any }) {
     setNotificationError(false)
     setNotificationHint(undefined)
     try {
-      if (!(await setPhoneNotifications(on)) && on) setNotificationHint(notificationEnableResult(false).hint)
-      const access = await syncPhoneNotifications()
+      if (!(await setPhoneNotifications(on, linked)) && on) setNotificationHint(notificationEnableResult(false).hint)
+      const access = await syncPhoneNotifications(linked)
       setNotificationsOn(access.on)
       setNotifAllowed(access.allowed)
       setPrefs(await readPrefs())

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { TeamState } from '../connection.ts'
-import { androidNotificationStatus, messageNotification, notificationEnableResult, notificationSwitchState, pendingNotifications, selectNotifications } from './notifications.ts'
+import { androidNotificationStatus, keepNotificationHint, messageNotification, notificationEnableResult, notificationSwitchState, pendingNotifications, phoneLinkActive, selectNotifications } from './notifications.ts'
 
 test('androidNotificationStatus reports runtime state on API 33+ and avoids misreporting below API 33', () => {
   // Below API 33 there is no POST_NOTIFICATIONS runtime permission, so system-disabled
@@ -71,4 +71,16 @@ test('turning the switch on after refusing the permission stays off and explains
     hint: 'Notifications are off for DS Bot. Allow notifications in Android settings to get updates in the background.',
   })
   assert.deepEqual(notificationEnableResult(true), { on: true })
+})
+
+test('the phone link runs only for a paired computer outside demo mode', () => {
+  const computer = { hostDeviceId: 'host' }
+  assert.equal(phoneLinkActive(true, computer), false)
+  assert.equal(phoneLinkActive(false, null), false)
+  assert.equal(phoneLinkActive(false, computer), true)
+})
+
+test('a permission hint survives a resume until Android allows notifications', () => {
+  assert.equal(keepNotificationHint('Allow notifications in Android settings', false), 'Allow notifications in Android settings')
+  assert.equal(keepNotificationHint('Allow notifications in Android settings', true), undefined)
 })
