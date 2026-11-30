@@ -1,6 +1,6 @@
 import { Children, Fragment, useCallback, useEffect, useState } from 'react'
 import { AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native'
-import { useTeam, DEMO } from '../team/context.tsx'
+import { DEMO, useTeam } from '../team/context.tsx'
 import { androidNotificationStatus, keepNotificationHint, notificationEnableResult, phoneLinkActive } from '../team/notifications.ts'
 import { setPhoneNotifications, syncPhoneNotifications } from '../team/phone-notifications.ts'
 import { t } from '../ui/i18n.ts'
