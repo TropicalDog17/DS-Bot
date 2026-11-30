@@ -52,9 +52,9 @@ export function boardColumns({ cards }: BoardState) {
 export function boardQuestion(notes: BoardNote[]) {
   const index = notes.findLastIndex(note => Array.isArray(note.options) && note.options.length > 0)
   if (index < 0) return undefined
-  const question = notes[index]
-  const answer = notes.slice(index + 1).find(note => note.by === 'user' || note.by === undefined)
-  return { index, options: question.options ?? [], answer: answer?.text }
+  const options = notes[index].options ?? []
+  const answer = notes.slice(index + 1).find(note => (note.by === 'user' || note.by === undefined) && options.includes(note.text))
+  return { index, options, answer: answer?.text }
 }
 
 export function boardLinks(card: BoardCard) {
