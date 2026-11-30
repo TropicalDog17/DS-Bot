@@ -38,10 +38,75 @@ npx expo run:android --device <emulator>                    # native build when 
 
 ## Release
 
-- Android: `.github/workflows/release.yml` builds and signs the APK.
-- iOS: the account items, the archive/upload steps and the failure guide are in
-  [docs/plans/2026-11-13-ios-release.md](../docs/plans/2026-11-13-ios-release.md).
-  With the Apple account variables set, `npm run ios:archive` archives and exports
-  `ios/build/export/DSBot.ipa`; `sh scripts/ios-archive.sh --upload` also sends it to
-  TestFlight. `mobile-ios` in `.github/workflows/test.yml` builds the iOS project for the
-  simulator on every change, unsigned.
+### Android sideload APK
+
+Use Bash, Node 22+, JDK 17 and the Android SDK with Platform 36, Build Tools
+37.0.0 and the NDK required by Expo. Set `ANDROID_HOME` to that SDK and either
+`JAVA_HOME` to the JDK or a JDK 17 `java` on your PATH, and make sure `unzip` is
+on your PATH. From the repository root:
+
+```sh
+npm ci --prefix link
+npm ci --prefix mobile
+cd mobile
+npm run android:apk
+```
+
+The command builds a release APK for arm64-v8a phones and prints its path, byte
+size, SHA-256, versionName and ABI. The verified APK is saved as
+`mobile/dist/DS-Bot-<version>-release-arm64.apk`. The build uses a temporary
+directory under `${TMPDIR:-/tmp}` and removes it when the command exits; Gradle
+keeps its normal cache. With a warm cache a build took 4 to 7 minutes here; the
+temporary directory held about 0.6 GB while Gradle ran, and the build left
+about 1.5 GB more on disk, mostly in `~/.gradle`. The first run also downloads
+the SDK and Gradle pieces that Expo and React Native need.
+
+Set `DSBOT_ANDROID_ABI=x86_64` to build the other supported ABI, which is for
+running the app on an x86_64 emulator; do not ship it to phones:
+
+```sh
+DSBOT_ANDROID_ABI=x86_64 npm run android:apk
+```
+
+That writes `mobile/dist/DS-Bot-<version>-release-x86_64.apk`. A release build
+keeps the native libraries of the ABI it asked for and leaves out x86 and
+x86_64 unless `x86_64` was asked for. The prebuild plugin
+(`plugins/android-release-signing.js`) follows the same `DSBOT_ANDROID_ABI`
+value, so an x86_64 build keeps `lib/x86_64/` instead of stripping it.
+
+Without signing variables the release is signed with the Android debug keystore
+(the V1, V2 and V3 signatures are all enabled). To sign with an upload key,
+export the following variables before running the build:
+
+| Variable | Value |
+| --- | --- |
+| `DSBOT_ANDROID_KEYSTORE` | Path to the keystore file |
+| `DSBOT_ANDROID_KEYSTORE_PASSWORD` | Keystore password |
+| `DSBOT_ANDROID_KEY_ALIAS` | Key alias |
+| `DSBOT_ANDROID_KEY_PASSWORD` | Optional key password, defaults to the keystore password |
+
+The build stops if only part of the upload-key set is present, rather than
+falling back to the debug key.
+
+From `mobile/`, check a built APK again or check a different APK by passing its path:
+
+```sh
+./scripts/android-apk.sh --check dist/DS-Bot-<version>-release-arm64.apk
+DSBOT_ANDROID_ABI=x86_64 ./scripts/android-apk.sh --check dist/DS-Bot-<version>-release-x86_64.apk
+```
+
+Replace `<version>` with the version from the build output. The check requires
+the React Native bundle, the native libraries of the ABI it expects (arm64-v8a
+unless `DSBOT_ANDROID_ABI` is `x86_64`), a non-debuggable manifest, a valid APK
+signature and 16 KiB alignment for uncompressed native libraries. It exits with
+an error if any check fails. GitHub releases use the separate
+`app-android` job in `.github/workflows/release.yml`.
+
+### iOS
+
+The account items, the archive/upload steps and the failure guide are in
+[docs/plans/2026-11-13-ios-release.md](../docs/plans/2026-11-13-ios-release.md).
+With the Apple account variables set, `npm run ios:archive` archives and exports
+`ios/build/export/DSBot.ipa`. To also send it to TestFlight, run
+`sh scripts/ios-archive.sh --upload`. `mobile-ios` in `.github/workflows/test.yml`
+builds the iOS project for the simulator on every change, unsigned.

@@ -25,15 +25,21 @@ const RELEASE_CONFIG = `
             }${SCHEMES}
         }`
 
-const RELEASE_ABI_EXCLUDES = `
+const EMULATOR_ABIS = ['x86', 'x86_64']
+
+function excludedAbis(abi) {
+  return EMULATOR_ABIS.filter(name => name !== abi).map(name => `"**/${name}/**"`).join(', ')
+}
+
+const RELEASE_ABI_EXCLUDES = abi => `
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant ->
-        variant.packaging.jniLibs.excludes.addAll(["**/x86/**", "**/x86_64/**"])
+        variant.packaging.jniLibs.excludes.addAll([${excludedAbis(abi)}])
     }
 }
 `
 
-function sign(gradle) {
+function sign(gradle, abi = 'arm64-v8a') {
   let next = gradle
   if (!(next.includes("System.getenv('DSBOT_ANDROID_KEYSTORE')") && next.includes('enableV3Signing true'))) {
     const configs = /signingConfigs \{\n(\s*debug \{[^}]*?)(\n\s*\})(?:\n\s*release \{\n\s*if \(System\.getenv\('DSBOT_ANDROID_KEYSTORE'\)\) \{[^}]*\}\n\s*\})?/
@@ -43,15 +49,19 @@ function sign(gradle) {
       .replace(configs, (_whole, debug, close) => `signingConfigs {\n${debug}${SCHEMES}${close}${RELEASE_CONFIG}`)
       .replace(release, "$1signingConfig System.getenv('DSBOT_ANDROID_KEYSTORE') ? signingConfigs.release : signingConfigs.debug")
   }
-  if (!next.includes('variant.packaging.jniLibs.excludes.addAll')) {
-    next = `${next.trimEnd()}\n${RELEASE_ABI_EXCLUDES}`
+  const excludesLine = `variant.packaging.jniLibs.excludes.addAll([${excludedAbis(abi)}])`
+  if (next.includes('variant.packaging.jniLibs.excludes.addAll')) {
+    next = next.replace(/^(\s*).*variant\.packaging\.jniLibs\.excludes\.addAll\(\[[^\]]*\]\).*$/m, `$1${excludesLine}`)
+  } else {
+    next = `${next.trimEnd()}\n${RELEASE_ABI_EXCLUDES(abi)}`
   }
   return next
 }
 
 // Keep debug x86/x86_64 emulators working via default gradle.properties; only release strips
-// simulator ABIs (via androidComponents above and -PreactNativeArchitectures in CI) while
-// storing uncompressed, 16KB-aligned native libraries inside the APK (Android 15+ requirement).
+// the emulator ABIs it did not ask for (via androidComponents above and
+// -PreactNativeArchitectures), while storing uncompressed, 16KB-aligned native libraries
+// inside the APK (Android 15+ requirement).
 // AGP 9 stamps Expo 58 prebuilt AARs with minCompileSdk=37 when compiling against SDK 36;
 // disableCompileSdkChecks bypasses that metadata guard while compiling/linking against SDK 36.
 const GRADLE_OVERRIDES = [
@@ -72,7 +82,7 @@ function applyArchs(properties) {
 
 module.exports = config => withGradleProperties(
   withAppBuildGradle(config, (mod) => {
-    mod.modResults.contents = sign(mod.modResults.contents)
+    mod.modResults.contents = sign(mod.modResults.contents, process.env.DSBOT_ANDROID_ABI || 'arm64-v8a')
     return mod
   }),
   (mod) => {
