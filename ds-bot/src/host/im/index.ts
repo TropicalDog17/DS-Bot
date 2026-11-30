@@ -1062,10 +1062,10 @@ export function install(rt) {
       await cardsOf(conn.id)
       for (const [sessionId, question] of Object.entries(state.questions ?? {}) as [string, any][]) {
         const cardKey = `q:${question.id}`
-        const botId = rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
+        const botId = question.askedBy ?? rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
-        const targets = await cardTargets(conn, sessionId, { allowFallback: rt.chatOwners.has(sessionId) })
+        const targets = await cardTargets(conn, sessionId, { allowFallback: question.askedBy === undefined && rt.chatOwners.has(sessionId) })
         if (targets.length === 0) continue
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
         await sendCard(conn, cardKey, targets, cardText.question(bot.name, question), buttons)

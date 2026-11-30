@@ -400,6 +400,10 @@ export function install(rt) {
     if (bot === undefined) {
       ;(room.parts ??= []).push(segment)
       room.sessionId = freshId
+      if (state.questions[agent.id] !== undefined) {
+        state.questions[freshId] = state.questions[agent.id]
+        delete state.questions[agent.id]
+      }
       if (job.resumeOrigin !== undefined) rt.replyOrigin?.peek(freshId, job.resumeOrigin)
     } else if (room !== undefined) {
       room.segments ??= {}

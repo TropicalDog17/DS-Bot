@@ -587,6 +587,17 @@ test('a card whose call is not drawn waits in the dock; a drawn one shows only a
   assert.match(docks(store, roster), /Which draft\?.*Chief needs a key/)
 })
 
+test('a group card shows in the group\'s dock headed with the asking Bot\'s name', () => {
+  const store = cardStore()
+  const card = question('call-9', { askedBy: 'writer', callSessionId: 'writer-ops' })
+  const roster = team({ questions: { room: card } })
+  const out = docks(store, roster, { sessionId: 'room' })
+  assert.match(out, /^Writer.*Which draft\?/)
+  store.noteCards('room', ['call-9'], 1)
+  assert.match(docks(store, roster, { sessionId: 'room' }), /Which draft\?/, 'the call lives in the member\'s Session, so the group keeps the card in its dock')
+  assert.doesNotMatch(docks(store, team({ questions: { chief: question('call-1') } })), /Writer/)
+})
+
 test('the question dock calls the same hooks whether its card shows or not', () => {
   const store = cardStore()
   const render = (roster) => {

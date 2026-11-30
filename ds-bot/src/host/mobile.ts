@@ -182,8 +182,9 @@ export function install(rt) {
   }
 
   rt.cardShown = (sessionId, kind, text) => {
-    const botId = rt.chatOwners.get(sessionId)
-    if (botId !== undefined) botNotice(botId, { kind, sessionId, text })
+    const room = rt.roomOf(sessionId)
+    const botId = room === undefined ? rt.chatOwners.get(sessionId) : state.questions[sessionId]?.askedBy
+    if (botId !== undefined) botNotice(botId, { kind, sessionId, ...(room === undefined ? {} : { roomId: room.id, title: room.name }), text })
   }
   rt.approvalWaiting = (entry) => {
     const room = rt.roomOf(entry.roomId)

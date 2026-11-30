@@ -8,10 +8,14 @@
 
 - Done: `ask_user` takes 1 to 4 questions in a Bot's own chat, with one Submit and one
   reply (the first section of "Decided behavior").
-- Not done yet: group cards, the board's `ask` with `questions`, and answering a card
-  with several questions in IM. Until the IM part is done, IM shows the questions of
-  such a card as text without buttons, and the user answers it in the app. A client
-  that knows one question only (the phone app) shows the first question of the card.
+- Done: group cards ("Group cards" below). IM sends a group card to the chat the group
+  talks in, the way it relays the group's lines; a single-question card gets buttons
+  there, and a tap answers it in the group. `ask_user` in a group thread is refused
+  (the answer would land in the group's main chat), and the Bot asks in its message.
+- Not done yet: the board's `ask` with `questions`, and answering a card with several
+  questions in IM. Until the IM part is done, IM shows the questions of such a card as
+  text without buttons, and the user answers it in the app. A client that knows one
+  question only (the phone app) shows the first question of the card.
 
 ## Why
 

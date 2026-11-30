@@ -1792,6 +1792,47 @@ test('a card with several questions shows them in IM without buttons, and a numb
   assert.ok(s.rt.state.questions.a !== undefined, 'a press on one option does not settle the card')
 })
 
+test('a group card reaches the chat the group talks in, with buttons, and a tap answers it in the group', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+  await gm(s, 'u1', 'status?')
+  s.imTurn('r1')
+  s.emitEvent('r1', 'turn/end', {})
+  s.fake.sent.length = 0
+  s.prompts.length = 0
+  s.rt.state.questions.r1 = { id: 'q1', askedBy: 'b', callId: 'c1', callSessionId: 'b-ops', question: 'Merge PR #1207?', options: [{ label: 'Merge' }, { label: 'Not yet' }] }
+  await s.rt.save()
+  await s.flush()
+  const card = s.fake.sent.find(entry => entry.buttons !== undefined)
+  assert.ok(card, 'the group card is sent with buttons')
+  assert.equal(card.chat.key, 'g1')
+  assert.match(card.text, /^Writer asks: Merge PR #1207\?/)
+  assert.deepEqual(card.buttons.map(button => button.data), ['q:q1:0', 'q:q1:1'])
+  assert.equal(s.fake.sent.filter(entry => entry.buttons !== undefined).length, 1, 'no other chat gets the card')
+  await s.fake.handlers.onAction({ chat: { key: 'g1', kind: 'group', title: 'G' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: card.messageId ?? 1 })
+  assert.equal(s.rt.state.questions.r1, undefined)
+  assert.equal(s.prompts.length, 1)
+  assert.equal(s.prompts[0].sessionId, 'r1')
+  assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: '@Writer\nMerge PR #1207? Merge' }])
+  assert.match(s.prompts[0].requestId, /^im:telegram:/)
+})
+
+test('a group card stays off IM while the group talks in the app', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedConn(s)
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.r1 = { id: 'q1', askedBy: 'b', question: 'Merge?', options: [{ label: 'Merge' }] }
+  await s.rt.save()
+  await s.flush()
+  assert.equal(s.fake.sent.filter(entry => entry.buttons !== undefined).length, 0)
+})
+
 test('a board push reaches the Main Bot\'s direct chats only, and a reply to it goes to the card', async (t) => {
   const s = await start()
   t.after(s.stop)

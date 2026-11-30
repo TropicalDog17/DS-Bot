@@ -3,6 +3,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { install as installBtw } from './btw.ts'
 import { install as installSide } from './side.ts'
 import { handoffReply, questionReply, viewReply } from './parts.ts'
+import { groupAnswerText } from './part-view.ts'
 import { threadCurrentOfPart } from './threads.ts'
 import { validateViewAnswer } from 'deep-view/core'
 import { COLORS, EXTRA_COLORS, ROUTE } from './constants.ts'
@@ -807,6 +808,7 @@ export function install(rt) {
     const sessionId = rt.dispatch.resolveOwnThread(sessionRef) ?? sessionRef
     const question = rt.own(state.questions, sessionId)
     if (question === undefined || question.id !== questionId) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
+    if (question.askedBy !== undefined && rt.roomOf(sessionId) !== undefined) return answerGroupQuestion(sessionId, question, answer, requestId)
     const reply = questionReply(question, answer)
     if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
     delete state.questions[sessionId]
@@ -819,6 +821,21 @@ export function install(rt) {
       state.questions[sessionId] ??= question
       throw error
     }
+    await rt.save()
+    return true
+  }
+
+  async function answerGroupQuestion(sessionId, question, answer, requestId) {
+    const text = groupAnswerText(question, answer, rt.botOf(question.askedBy)?.name ?? 'Bot')
+    if (text === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
+    delete state.questions[sessionId]
+    try {
+      await rt.dispatch.sendUser({ sessionId, content: [{ type: 'text', text }], ...(requestId === undefined ? {} : { requestId }) })
+    } catch (error) {
+      state.questions[sessionId] ??= question
+      throw error
+    }
+    rt.closeCard(sessionId, question, 'replied')
     await rt.save()
     return true
   }

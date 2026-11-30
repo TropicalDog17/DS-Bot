@@ -495,6 +495,7 @@ export function install(rt) {
   }
   const dropGroupSession = (room, botId) => {
     if (room.memberDirs !== undefined) delete room.memberDirs[botId]
+    if (state.questions[sessionOfRoom(room)]?.askedBy === botId) delete state.questions[sessionOfRoom(room)]
     dropThreadSessionsOf(room, botId)
     const sessionId = room.sessions?.[botId]
     if (sessionId === undefined) return

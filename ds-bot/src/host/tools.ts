@@ -667,7 +667,7 @@ export function install(rt) {
   }
   rt.teamTools.push(defineTool({
     name: 'ask_user',
-    description: 'Show the user a short multiple-choice question card in the chat (the user can also type their own answer). Give one question with `question` and `options`, or up to four with `questions`: when your reply ends with several decisions for the user, write the report first, then put every decision on one card, one question each, with short options such as Merge / Not yet / Review. The user answers them together. Calling it ends your turn; the chosen answer arrives later as the user\'s next message.',
+    description: 'Show the user a short multiple-choice question card in the chat (the user can also type their own answer). Give one question with `question` and `options`, or up to four with `questions`: when your reply ends with several decisions for the user, write the report first, then put every decision on one card, one question each, with short options such as Merge / Not yet / Review. The user answers them together. Calling it ends your turn; the chosen answer arrives later as the user\'s next message (in a group, as the user\'s message to you there; a group shows one card at a time).',
     parameters: {
       question: { type: 'string', description: 'One short question. Leave it out when you give `questions`.' },
       options: { type: 'array', description: 'Two to four answers to `question`', items: optionItems },
@@ -694,19 +694,28 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const id = exec.agent?.id
-      if (rt.groupOwners.has(id)) return 'Question cards only work in your own chat. In a group, ask in your message instead.'
-      if (!rt.chatOwners.has(id)) return `Only Bots on the team can use ask_user. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
+      const member = rt.groupOwners.get(id)
+      if (member?.threadId !== undefined) return 'Question cards only work in the group\'s main chat. In a thread, ask in your message instead.'
+      if (member === undefined && !rt.chatOwners.has(id)) return `Only Bots on the team can use ask_user. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
+      const room = member === undefined ? undefined : rt.roomOf(member.roomId)
+      const target = room === undefined ? id : rt.sessionOfRoom(room)
+      const open = room === undefined ? undefined : state.questions[target]
+      if (open !== undefined && open.askedBy !== member.botId) {
+        return `${rt.botOf(open.askedBy)?.name ?? 'Another Bot'}'s question is still open in this group; ask in your message, or wait until the user answers it.`
+      }
       const { card, error } = cardFromArgs(args)
       if (error !== undefined) return error
       const { id: cardId, ...asked } = card
-      state.questions[id] = {
+      if (room !== undefined) await rt.flushRoomSteps?.(id)
+      state.questions[target] = {
         id: cardId,
         ...(exec.callId ? { callId: exec.callId } : {}),
+        ...(room === undefined ? {} : { callSessionId: id, askedBy: member.botId }),
         ...asked,
         askedAt: Date.now(),
       }
       await rt.save()
-      rt.cardShown?.(id, 'question', state.questions[id].question)
+      rt.cardShown?.(target, 'question', state.questions[target].question)
       exec.concludeTurn?.()
       return 'The card is on screen; the user\'s answer arrives as their next message.'
     },
