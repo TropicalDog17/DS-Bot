@@ -81,6 +81,16 @@ export function notificationSwitchState(preferredOn: boolean, allowed: boolean):
   return { on: preferredOn && allowed, reset: preferredOn && !allowed }
 }
 
+/** A permission hint stays on screen until Android allows notifications, so a resume cannot hide it. */
+export function keepNotificationHint(hint: string | undefined, allowed: boolean): string | undefined {
+  return allowed ? undefined : hint
+}
+
+/** The native phone-link service runs only for a paired, non-demo computer. */
+export function phoneLinkActive(demo: boolean, computer: { hostDeviceId?: string } | null): boolean {
+  return !demo && computer !== null
+}
+
 export interface NotificationEnableResult {
   on: boolean
   /** Shown under the switch when the system refuses the permission the user just asked for. */

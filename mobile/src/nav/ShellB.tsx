@@ -9,6 +9,7 @@ import { listComputers, onPrefsChange, readPrefs } from '../store.ts'
 import { Drawer, useDrawer } from './Drawer.tsx'
 import { DEMO, useTeam } from '../team/context.tsx'
 import { notificationDestination, usePhoneNotifications } from '../team/phone-notifications.ts'
+import { phoneLinkActive } from '../team/notifications.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { t } from '../ui/i18n.ts'
 import { shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
@@ -336,6 +337,7 @@ const RISE = Platform.OS === 'android' ? 'slide_from_bottom' as const : 'default
 function Inner({ initial }: { initial: ChatTarget | null }) {
   const { dark, p } = useTheme()
   const { computer } = useTeam()
+  const phoneHost = Platform.OS === 'android' && phoneLinkActive(DEMO, computer) ? computer?.hostDeviceId : undefined
   return (
     <View style={{ flex: 1 }}>
     <NoticeBanner />
@@ -359,7 +361,7 @@ function Inner({ initial }: { initial: ChatTarget | null }) {
         <Stack.Screen name="NewGroup" component={NewGroup} />
       </Stack.Group>
     </Stack.Navigator>
-    {Platform.OS === 'android' && !DEMO && computer !== null ? <PhoneNotifications hostId={computer.hostDeviceId} /> : null}
+    {phoneHost !== undefined ? <PhoneNotifications hostId={phoneHost} /> : null}
     </View>
   )
 }
