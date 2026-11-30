@@ -8,6 +8,7 @@ const REQUEST_TTL_MS = 24 * 60 * 60 * 1000
 
 export function createReplyOrigin({
   now = Date.now, connections, runners, paired, bindingOf, chatOfBot,
+  chatOf = ((conn, chatKey) => conn?.chats?.[chatKey]) as (conn: any, chatKey: string) => any,
   roomOf = (() => undefined) as (id: any) => any, roomWorking = (() => false) as (id: any) => boolean,
   isBotChat = (() => true) as (id: any) => boolean, sessionExists = (() => true) as (id: any) => boolean,
   savedCarries, save, warn, botOfSession,
@@ -28,7 +29,7 @@ export function createReplyOrigin({
     const conn = connection(entry.connId)
     if (conn === undefined) return undefined
     if (entry.senderId !== undefined && !paired(conn, entry.senderId)) return undefined
-    const chat = conn.chats?.[entry.chatKey]
+    const chat = chatOf(conn, entry.chatKey)
     if (chat === undefined || entry.binding === undefined || bindingOf(conn, entry.chatKey) !== entry.binding) return undefined
     return { conn, chatKey: entry.chatKey, chat }
   }
