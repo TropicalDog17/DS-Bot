@@ -139,7 +139,7 @@ test('unpaired DM asks once, allow pairs it, next message prompts the Bot', asyn
   await dm(s, 'u1', 'do a thing')
   assert.equal(s.prompts.length, 1)
   assert.equal(s.prompts[0].sessionId, 'a')
-  assert.equal(s.prompts[0].mode, 'queue')
+  assert.equal(s.prompts[0].mode, 'steer')
   assert.match(s.prompts[0].requestId, /^im:telegram:/)
   assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'do a thing' }])
 })
@@ -163,6 +163,7 @@ test('unbound group mention replies unbound and records the chat; binding routes
   assert.equal(s.prompts.length, 1)
   assert.equal(s.prompts[0].sessionId, 'r1')
   assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'hello group' }])
+  assert.equal(s.prompts[0].mode, 'steer')
 })
 
 test('outbound: assistant text and member lines go out; hidden turns, user and system lines do not', async (t) => {
@@ -1819,7 +1820,7 @@ test('a board push reaches the Main Bot\'s direct chats only, and a reply to it 
   s.rt.cardNote = async () => false
   s.rt.cardSession = (botId, cardId) => (botId === 'b' && cardId === 'c_1' ? 'ct-1' : undefined)
   await dm(s, 'u1', 'and tag it', { replyTo: messageId })
-  assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text], ['ct-1', 'and tag it'])
+  assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text, s.prompts.at(-1).mode], ['ct-1', 'and tag it', 'steer'])
 
   s.rt.cardSession = () => undefined
   await dm(s, 'u1', 'never mind', { replyTo: messageId })

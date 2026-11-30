@@ -663,7 +663,7 @@ export function install(rt) {
     }
     const thread = rt.cardSession?.(pushed.botId, pushed.cardId)
     if (thread !== undefined) {
-      await rt.dispatch.sendUser({ sessionId: thread, content: [{ type: 'text', text: body }], requestId })
+      await rt.dispatch.sendUser({ sessionId: thread, content: [{ type: 'text', text: body }], requestId, steer: true })
       return true
     }
     origin.forgetRequest(requestId)
@@ -892,7 +892,7 @@ export function install(rt) {
     if (content.length === 0) return
     const requestId = `im:${conn.platform}:${randomUUID()}`
     origin.rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
-    await rt.dispatch.sendUser({ sessionId, content, requestId })
+    await rt.dispatch.sendUser({ sessionId, content, requestId, steer: true })
   }
 
   const recordChat = async (conn, base, seen) => {
