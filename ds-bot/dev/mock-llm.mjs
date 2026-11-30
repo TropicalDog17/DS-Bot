@@ -148,6 +148,9 @@ function decide(body) {
     if ((used?.name === 'bash' || used?.name === 'pwsh') && /DSH_SECRET_/.test(used.input?.command ?? '')) {
       return [text(`终端输出里我看到的是：${resultText.replace(/\s+/g, ' ').trim().slice(0, 200)}`)]
     }
+    if (used?.name === 'bash' && used.input?.command === 'echo arg-forms-ok') {
+      return [text(/invalid arguments/.test(resultText) ? `参数被拒：${resultText.slice(0, 120)}` : '参数通过')]
+    }
     if (used?.input?.justification === ESCALATION) return [text(result.is_error ? `没跑成：${resultText.slice(0, 80)}` : '命令跑完了，文件已经写好。')]
     const job = new RegExp(`^${HANDED_WORK}-(\\d+)-`).exec(used?.input?.pattern ?? '')
     if (job) return Object.assign([text(`干完了，用了 ${job[1]} 秒。`)], { delay: Number(job[1]) * 1000 })
@@ -394,6 +397,9 @@ function decide(body) {
       question: '这周先盯哪些？', detail: '可以选几项。', multiSelect: true,
       options: [{ label: '收集资料', description: '先列出已有的' }, { label: '写初稿' }, { label: '每周复盘', description: '每周五出一页' }],
     })]
+  }
+  if (/^\s*字符串参数/.test(userText) && tools.has('bash')) {
+    return [tool('bash', { description: 'Echo with arguments written as strings', command: 'echo arg-forms-ok', timeoutMs: '5000', run_in_background: 'false' })]
   }
   if (/^\s*阻塞提问/.test(userText) && tools.has('ask_user_question')) {
     return [tool('ask_user_question', { questions: [{ id: 'start', header: 'Choose', question: '先从哪块开始？', options: [{ label: '先定目标 (Recommended)', description: '先把要做成什么说清楚' }, { label: '整理日常事务' }] }] })]

@@ -4,6 +4,7 @@
 // while others accept it. Every connector schema is handed on plain instead, so the same
 // tool list works on every provider.
 import { defineTool as dshDefineTool } from '@deepseek-ai/dsh-tools'
+import { normalForm } from './arg-forms.ts'
 
 const scalarType = type => typeof type === 'string' || (Array.isArray(type) && type.every(part => typeof part === 'string'))
 
@@ -49,42 +50,10 @@ export function plainToolSchema(parameters) {
   return typed(parameters ?? {})
 }
 
-// A model sometimes writes a boolean or a number as a string ("always": "true"), and
-// DSH's strict check then refuses the whole call. DS Bot's own tools read such a
-// string as the value it spells, where the schema allows no string; anything else is
-// left for the check to refuse. The input is never changed.
-const NUMERIC = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i
+// DS Bot's own tools also read logged arguments for display, which never pass the
+// tools/execute rewrite in arg-forms.ts, so they read them in the same normal form.
 export function lenientArgs(schema, value) {
-  if (schema === null || typeof schema !== 'object') return value
-  if (typeof value === 'string') {
-    const types = Array.isArray(schema.type) ? schema.type : [schema.type]
-    if (types.includes('string')) return value
-    const text = value.trim().toLowerCase()
-    if (types.includes('boolean') && (text === 'true' || text === 'false')) return text === 'true'
-    if ((types.includes('number') || types.includes('integer')) && NUMERIC.test(text)) {
-      const number = Number(text)
-      if (Number.isFinite(number) && (types.includes('number') || Number.isInteger(number))) return number
-    }
-    return value
-  }
-  if (Array.isArray(value)) {
-    if (schema.items === undefined) return value
-    const items = value.map(item => lenientArgs(schema.items, item))
-    return items.some((item, at) => item !== value[at]) ? items : value
-  }
-  if (value !== null && typeof value === 'object' && schema.properties !== undefined) {
-    let out = value
-    for (const [name, inner] of Object.entries(schema.properties)) {
-      if (!Object.hasOwn(value, name)) continue
-      const next = lenientArgs(inner, value[name])
-      if (next !== value[name]) {
-        if (out === value) out = { ...value }
-        out[name] = next
-      }
-    }
-    return out
-  }
-  return value
+  return normalForm(schema, value)
 }
 
 export function defineTool(options) {

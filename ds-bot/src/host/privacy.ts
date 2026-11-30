@@ -261,7 +261,7 @@ export function install(rt) {
     }
   }
 
-  ctx.on('tools/execute', async (exec, next) => {
+  ctx.on('tools/execute', async function privacyGuard(exec, next) {
     if (protectedBots().length === 0) return next()
     const self = await callerOf(exec)
     await guardTeam(exec, self)

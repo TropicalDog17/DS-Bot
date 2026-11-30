@@ -184,6 +184,11 @@ await step('a Bot is not offered dsh\'s blocking question tool', () => send(botN
     ?? expect(saidText(calls, /^收到：阻塞提问/), 'expected Writer to answer in its reply')
 })
 
+await step('a tool call with a number and a boolean written as strings runs', () => send(botNamed('Writer').id, '字符串参数'), (_value, calls) => {
+  const said = calls.flatMap(call => (call.out ?? []).filter(block => block.type === 'text').map(block => block.text))
+  return expect(said.includes('参数通过'), `bash refused its arguments (${said.find(line => line.startsWith('参数被拒')) ?? 'no reply'})`)
+})
+
 await step('Writer shows an options view', () => send(botNamed('Writer').id, '视图选项'), () => {
   const chat = botNamed('Writer').sessionId ?? botNamed('Writer').id
   const view = state().views?.[chat]
