@@ -1,5 +1,3 @@
-import type { TeamState } from '../connection.ts'
-import { pendingItemsOf } from '../nav/pending.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
 import { t } from '../ui/i18n.ts'
 
@@ -52,21 +50,6 @@ export function cardNotification(value: unknown): PhoneNotification | undefined 
       : notice.kind === 'secret' ? t('A secret request needs your attention')
         : notice.text || t('A question needs your answer'),
   }
-}
-
-export function pendingNotifications(team: TeamState): PhoneNotification[] {
-  return pendingItemsOf(team).flatMap(item => {
-    const roomId = item.kind === 'approval' ? item.roomId : undefined
-    const target: NotificationTarget = roomId ? { kind: 'room', id: roomId } : { kind: 'bot', id: item.botId }
-    const bot = team.bots.find(entry => entry.id === item.botId)
-    const room = team.rooms?.find(entry => entry.id === roomId)
-    const title = room?.name ?? bot?.name ?? 'DS Bot'
-    const body = item.kind === 'question' ? t('A question needs your answer')
-      : item.kind === 'approval' ? t('A request needs your approval')
-      : item.kind === 'secret' ? t('A secret request needs your attention')
-      : undefined
-    return body === undefined ? [] : [{ key: item.key, target, title, body }]
-  })
 }
 
 export function selectNotifications(

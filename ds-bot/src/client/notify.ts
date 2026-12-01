@@ -2,15 +2,11 @@ import { t } from './i18n.ts'
 
 export const NOTIFY_KEY = 'ds-bot:notify'
 
-export function notifyKind({ before, after, viewing, focused, enabled, muted, group }) {
-  if (before === undefined || enabled !== true || muted === true) return undefined
-  if (viewing === true && focused === true) return undefined
-  const wasPending = before?.pendingInteraction !== undefined
-  const isPending = after?.pendingInteraction !== undefined
-  if (isPending && (!wasPending || after.pendingInteraction !== before.pendingInteraction)) return 'question'
-  if (group === true) return undefined
-  if (after?.completionUnread === true && before?.completionUnread !== true) return 'reply'
-  return undefined
+export function notificationKind({ event, data, viewing, focused, enabled, muted }) {
+  if (!data.push?.includes('web') || !enabled || muted || (viewing && focused)) return undefined
+  if (event === 'card.open') return 'question'
+  if (event === 'reply') return 'reply'
+  if ((event === 'room.line' || event === 'thread.line') && data.line?.kind === undefined && data.botId !== undefined) return 'reply'
 }
 
 export function noticeText({ title, kind }) {

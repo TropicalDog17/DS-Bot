@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useState } from 'react'
 import { Switch } from './bot-settings.ts'
 import { t } from './i18n.ts'
-import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, readNotifyPrefs, writeNotifyPrefs } from './notify.ts'
+import { NOTIFY_KEY, badgeOf, noticeText, notificationKind, notificationRows, readNotifyPrefs, writeNotifyPrefs } from './notify.ts'
 
 const shellNotify = notice => Promise.resolve(bridge()?.notify?.(notice)).catch(() => {})
 const bridge = () => (typeof window === 'undefined' ? undefined : (window as any).dsBotApp)
@@ -42,17 +42,15 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
     bridge()?.setBadge?.(badgeOf(notificationRows({ statuses, roster, approvals: work.approvals })))
   }, [statuses, roster, work])
   useEffect(() => actions.onSurfaceEvent((event, data) => {
-    if (!data.push?.includes('web')) return
-    const kind = event === 'card.open' ? 'question'
-      : event === 'reply' || ((event === 'room.line' || event === 'thread.line') && data.line?.kind === undefined && data.botId !== undefined)
-        ? 'reply' : undefined
-    if (kind === undefined) return
     const chat = roster.roomsById?.[data.roomId] ?? roster.byId?.[data.botId]
     if (chat === undefined) return
     const prefs = prefsNow()
-    if (!prefs.enabled || prefs.muted[chat.id] === true) return
     const focused = document.hasFocus?.() !== false && document.visibilityState !== 'hidden'
-    if (focused && (viewing === data.sessionId || viewing === chat.sessionId)) return
+    const kind = notificationKind({
+      event, data, focused, viewing: viewing === data.sessionId || viewing === chat.sessionId,
+      enabled: prefs.enabled, muted: prefs.muted[chat.id],
+    })
+    if (kind === undefined) return
     void shellNotify({ sessionId: chat.id, ...noticeText({ title: chat.name, kind }) })
   }), [actions, viewing, roster])
   return null
