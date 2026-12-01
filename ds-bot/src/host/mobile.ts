@@ -198,10 +198,10 @@ export function install(rt) {
     offHolds?.()
   }, 'ds-bot: mobile room signals')
 
-  rt.attachMobileFeed = () => rt.feedTap((event, data) => {
+  ctx.effect(() => rt.feedTap((event, data) => {
     if (event === 'card.open' && data.push?.includes('phone')) {
-      const { kind, key, id, sessionId, roomId, botId, card } = data
-      botNotice(botId, { kind, key, cardId: card.cardId ?? id, sessionId, roomId, title: rt.roomOf(roomId)?.name, text: card.question ?? card.title ?? card.tool ?? card.text })
+      const { kind, key, id, sessionId, roomId, botId, card, threadId } = data
+      botNotice(botId, { kind, key, cardId: card.cardId ?? id, sessionId, roomId, rootSeq: threadId, title: rt.roomOf(roomId)?.name, text: card.question ?? card.title ?? card.tool ?? card.text })
     }
     if (event === 'reply' && data.push.includes('phone')) {
       botNotice(data.botId, { kind: 'message', sessionId: data.sessionId, text: data.text })
@@ -215,7 +215,7 @@ export function install(rt) {
       if (line.kind === undefined) botNotice(line.botId, { kind: 'group', roomId, title, text: line.text, rootSeq: threadId })
       else if (line.kind === 'done') botNotice(line.botId, { kind: 'done', roomId, title, text: '' })
     }
-  })
+  }), 'ds-bot: mobile surface events')
   rt.apiVersion = API_VERSION
   rt.noticeCursor = () => ({ boot, seq })
 
@@ -244,7 +244,8 @@ export function install(rt) {
     const since = fresh ? 0 : Number.isInteger(body.since) ? body.since : 0
     const oldest = kept[0]?.seq ?? seq + 1
     const gap = !fresh && since < oldest - 1
-    return { boot, seq, reset: fresh || gap, notices: kept.filter(notice => notice.seq > since) }
+    const open = new Set(rt.openCards().map(entry => entry.key))
+    return { boot, seq, reset: fresh || gap, notices: kept.filter(notice => notice.seq > since && (notice.key === undefined || open.has(notice.key))) }
   }
 
   rt.slimAvatars = value => (Array.isArray(value?.bots)

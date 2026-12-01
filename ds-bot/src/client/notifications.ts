@@ -1,7 +1,7 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useState } from 'react'
 import { Switch } from './bot-settings.ts'
 import { t } from './i18n.ts'
-import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNotifyPrefs, writeNotifyPrefs } from './notify.ts'
+import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, readNotifyPrefs, writeNotifyPrefs } from './notify.ts'
 
 const shellNotify = notice => Promise.resolve(bridge()?.notify?.(notice)).catch(() => {})
 const bridge = () => (typeof window === 'undefined' ? undefined : (window as any).dsBotApp)
@@ -33,35 +33,28 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
   const roster = useRoster(value => value)
   const statuses = useSessionStatus(map => map)
   const viewing = useSessions(list => (Object.values(list.byId) as any[]).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
-  const previous = useRef(new Map())
   useEffect(() => {
     const shell = bridge()
     shell?.onOpenSession?.((sessionId) => { actions.openSession?.(sessionId) })
     return undefined
   }, [])
   useEffect(() => {
+    bridge()?.setBadge?.(badgeOf(notificationRows({ statuses, roster, approvals: work.approvals })))
+  }, [statuses, roster, work])
+  useEffect(() => actions.onSurfaceEvent((event, data) => {
+    if (!data.push?.includes('web')) return
+    const kind = event === 'card.open' ? 'question'
+      : event === 'reply' || ((event === 'room.line' || event === 'thread.line') && data.line?.kind === undefined && data.botId !== undefined)
+        ? 'reply' : undefined
+    if (kind === undefined) return
+    const chat = roster.roomsById?.[data.roomId] ?? roster.byId?.[data.botId]
+    if (chat === undefined) return
     const prefs = prefsNow()
-    const open = document.hasFocus?.() !== false && document.visibilityState !== 'hidden'
-    const rows = notificationRows({ statuses, roster, approvals: work.approvals })
-    const next = new Map()
-    for (const row of rows) {
-      const { id, sessionId, name, group, status: after } = row
-      const before = previous.current.get(id)
-      next.set(id, after)
-      const kind = notifyKind({
-        before, after,
-        viewing: viewing === sessionId,
-        focused: open,
-        enabled: prefs.enabled,
-        muted: prefs.muted[id] === true,
-        group,
-      })
-      if (kind === undefined) continue
-      void shellNotify({ sessionId: id, ...noticeText({ title: name, kind }) })
-    }
-    previous.current = next
-    bridge()?.setBadge?.(badgeOf(rows))
-  }, [statuses, viewing, roster, work])
+    if (!prefs.enabled || prefs.muted[chat.id] === true) return
+    const focused = document.hasFocus?.() !== false && document.visibilityState !== 'hidden'
+    if (focused && (viewing === data.sessionId || viewing === chat.sessionId)) return
+    void shellNotify({ sessionId: chat.id, ...noticeText({ title: chat.name, kind }) })
+  }), [actions, viewing, roster])
   return null
 }
 

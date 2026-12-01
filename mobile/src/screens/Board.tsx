@@ -210,10 +210,10 @@ function ColumnHeader({ status, count }: { status: BoardCard['status']; count: n
 
 export function Board({ navigation, route }: { navigation: { goBack: () => void }; route?: { params?: { cardId?: string } } }) {
   const { computer } = useTeam()
-  return <BoardPage key={computer?.hostDeviceId} onBack={() => navigation.goBack()} />
+  return <BoardPage key={computer?.hostDeviceId} cardId={route?.params?.cardId} onBack={() => navigation.goBack()} />
 }
 
-function BoardPage({ onBack }: { onBack: () => void }) {
+function BoardPage({ onBack, cardId }: { onBack: () => void; cardId?: string }) {
   const { call, linked, online, error: linkError } = useTeam()
   const connected = linked ?? online
   const { p } = useTheme()
@@ -221,7 +221,8 @@ function BoardPage({ onBack }: { onBack: () => void }) {
   const { width } = useWindowDimensions()
   const showColumns = width - insets.left - insets.right >= 880
   const [state, setState] = useState<BoardState | null>(null)
-  const [selected, setSelected] = useState<string | null>(route?.params?.cardId ?? null)
+  const [selected, setSelected] = useState<string | null>(cardId ?? null)
+  useEffect(() => { if (cardId !== undefined) setSelected(cardId) }, [cardId])
   const [showDone, setShowDone] = useState(false)
   const [busy, setBusy] = useState(false)
   const [stale, setStale] = useState(false)

@@ -40,6 +40,10 @@ function fakeTeam({ threads = true, load = async () => {} } = {}) {
       sendNotice: async input => { delivered.push(input) },
     },
     sendMessage: async input => { sent.push([input.sessionId, input.content[0].text]); requests.push(input.requestId) },
+    answerCard: async command => {
+      const result = await rt.answerBoardAsk(command)
+      if (result.error !== undefined) throw Object.assign(new Error(result.error), { code: result.code })
+    },
     cardEvent: (event, kind, sessionId, ask, detail) => { cardEvents.push({ event, kind, sessionId, ...ask, ...detail }) },
     save: async () => {},
     openCardThread: threads ? async (botId, cardId) => {
@@ -1816,4 +1820,33 @@ test('a Bot closing a pane with herdr pane close drops its own wait without a go
   await h.handle.waits.poll()
   assert.deepEqual(h.team.delivered.map(entry => entry.toId), ['c'])
   assert.match(h.team.delivered[0].text, /^herdr pane w1:p3V is gone/)
+})
+
+test('a Board ask has one winning pick and delivers it in the original Board thread', async (t) => {
+  let started
+  const deliveryStarted = new Promise(resolve => { started = resolve })
+  let allowDelivery
+  const gate = new Promise(resolve => { allowDelivery = resolve })
+  t.after(() => allowDelivery())
+  const h = host(t, { wrap: notes => ({
+    ...notes,
+    async deliver(input) {
+      if (input.text === 'Yes') { started(); await gate }
+      return notes.deliver(input)
+    },
+  }) })
+  await h.tool({ action: 'open', brief: 'Deliver it.', title: 'Release' })
+  const [card] = h.cards()
+  await h.post('note', { id: card.id, text: 'Release conversation' })
+  const rootId = h.cards()[0].notes.at(-1).id
+  await h.tool({ action: 'ask', id: card.id, threadId: rootId, question: 'Ship?', options: ['Yes', 'No'] })
+  const askId = h.cards()[0].notes.at(-1).id
+  const first = h.post('answer', { askId, answer: 'Yes' })
+  await deliveryStarted
+  assert.equal((await h.post('answer', { askId, answer: 'No' })).error.code, 'bot/stale')
+  assert.equal(h.team.cardEvents.filter(event => event.event === 'card.closed').length, 0)
+  allowDelivery()
+  assert.equal((await first).ok, true)
+  assert.deepEqual(h.cards()[0].notes.filter(note => note.answerTo === askId).map(note => [note.threadId, note.text]), [[rootId, 'Yes']])
+  assert.deepEqual(h.team.cardEvents.filter(event => event.event === 'card.closed').map(entry => [entry.id, entry.picked]), [[askId, 'Yes']])
 })

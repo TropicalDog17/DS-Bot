@@ -51,6 +51,10 @@ export interface Room {
 }
 
 export interface Question {
+  roomId?: string
+  threadId?: number
+  sessionId?: string
+  botId?: string
   id: string
   question: string
   detail?: string
@@ -59,6 +63,7 @@ export interface Question {
 }
 
 export interface Approval {
+  threadId?: number
   id: string
   sessionId: string
   botId: string

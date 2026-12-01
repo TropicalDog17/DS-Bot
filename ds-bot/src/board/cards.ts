@@ -677,7 +677,7 @@ export function createBoard({ roster, now = Date.now }) {
       const recordAwaiting = (current) => {
         const same = current?.botId === botId && current?.roomId === roomId && current?.cardId === cardId
         const next = same ? current : { botId, ...(roomId === undefined ? {} : { roomId }), ...(cardId === undefined ? {} : { cardId }), since }
-        if (typeof requestId === 'string') next.requests = [...(next.requests ?? []), requestId].slice(-REQUESTS_MAX)
+        if (typeof requestId === 'string' && !next.requests?.includes(requestId)) next.requests = [...(next.requests ?? []), requestId].slice(-REQUESTS_MAX)
         return next
       }
       if (typeof threadId === 'string' && threadId !== '') {

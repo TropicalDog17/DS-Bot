@@ -7,7 +7,7 @@ import { type as typeScale, useTheme, radius } from '../ui/tokens.ts'
 import { Avatar } from '../ui/marks.tsx'
 import type { ChatTarget } from './TeamList.tsx'
 
-interface PendingRow { key: string; botId: string; roomId?: string; summary: string }
+interface PendingRow { key: string; botId: string; roomId?: string; rootSeq?: number; summary: string }
 interface Section { title: string; mark: string; data: PendingRow[] }
 
 // Pending things grouped the way the desktop groups them: questions, approvals,
@@ -77,7 +77,7 @@ export function NeedsYou({ onOpen }: { onOpen: (target: ChatTarget) => void }) {
       renderItem={({ item: row }) => {
         const { name, bot } = look(row)
         return (
-          <Pressable accessibilityRole="button" onPress={() => onOpen(row.roomId ? { kind: 'room', id: row.roomId } : { kind: 'bot', id: row.botId })}
+          <Pressable accessibilityRole="button" onPress={() => onOpen(row.roomId ? { kind: 'room', id: row.roomId, rootSeq: row.rootSeq } : { kind: 'bot', id: row.botId })}
             style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.hover }]}>
             {bot ? <Avatar bot={bot} dark={dark} size={44} ring={p.main} waiting /> : <View style={{ width: 44, height: 44 }} />}
             <View style={styles.body}>

@@ -299,6 +299,7 @@ export interface DispatchDeps {
   pastOwnerOf: (sessionId: string) => { botId?: string; roomId?: string } | undefined
   own: <T>(obj: Record<string, T> | undefined, key: string) => T | undefined
   isRunning: (sessionId: string) => boolean
+  cardOfSession?: (sessionId: string) => string | undefined
   hideBotUnusedTools: (agent: ResolvedAgent) => void
   ensureCapabilities: (sessionId: string) => Promise<unknown>
   eventsBackwards: (sessionId: string, signal?: AbortSignal) => AsyncIterable<{ type?: string; data?: { source?: { exchangeId?: string }; content?: unknown } }>
@@ -753,7 +754,8 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
         : past !== undefined ? sessionOfRoom(roomOf(past.roomId)) : ref)
       ?? ref
     await ensureCapabilities(sessionId)
-    const chat = room !== undefined || past?.roomId !== undefined || roomOf(sessionId) !== undefined ? 'group' : 'own'
+    const chat = room !== undefined || past?.roomId !== undefined || roomOf(sessionId) !== undefined ? 'group'
+      : deps.cardOfSession?.(sessionId) === undefined ? 'own' : 'card'
     const mode = sendMode(chat, isRunning(sessionId), intent)
     const id = origin !== undefined && !requestId.startsWith(origin + ':') ? origin + ':' + requestId : requestId
     await ctx.sessionController.prompt({
@@ -966,6 +968,7 @@ export function install(rt: Record<string, any>): void {
     sessionOfRoom: room => rt.sessionOfRoom(room),
     pastOwnerOf: sessionId => rt.pastOwners?.get(sessionId),
     own: (obj, key) => rt.own(obj, key),
+    cardOfSession: sessionId => rt.cardOfSession?.(sessionId),
     isRunning: sessionId => rt.live?.get(sessionId)?.turn !== undefined || rt.hasSubagents?.(sessionId) === true,
     hideBotUnusedTools: agent => rt.hideBotUnusedTools(agent),
     ensureCapabilities: sessionId => rt.ensureCapabilities(sessionId),

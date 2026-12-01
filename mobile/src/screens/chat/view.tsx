@@ -44,7 +44,7 @@ export function ViewCard({ sessionId, id, title, root, p, readOnly, bare }: { se
       .then(() => { void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); setFailed(null); setDone(component) })
       .catch((failure: { message?: string }) => setFailed(failure?.message ?? String(failure)))
   }
-  const dismiss = () => void call('dismiss-view', { sessionId }).catch(() => {})
+  const dismiss = () => void call('dismiss-view', { sessionId, id }).catch(() => {})
   return (
     <View style={bare === true ? null : [styles.card, { backgroundColor: p.card, borderColor: p.line }]}>
       {bare !== true && title ? <Text style={[type.settingsRow, { color: p.ink, fontWeight: '600' }]}>{title}</Text> : null}

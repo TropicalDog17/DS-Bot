@@ -155,7 +155,7 @@ export function usePhoneNotifications(hostId: string) {
       Notifications.getAllScheduledNotificationsAsync(),
     ]).then(groups => {
       for (const request of groups.flat()) {
-        const { hostId: owner, cardKey } = request.content.data
+        const { hostId: owner, cardKey } = request.content.data ?? {}
         if (owner === hostId && typeof cardKey === 'string' && !open.has(cardKey)) void withdraw(cardKey)
       }
     }).catch(() => {})

@@ -41,8 +41,6 @@ export function install(rt) {
   rt.publishFeed = (event, data) => {
     if (listening()) publish(event, data)
   }
-  const offMobile = rt.attachMobileFeed()
-
   let liveTimer
   const live = () => {
     if (!listening() || liveTimer !== undefined) return
@@ -60,7 +58,7 @@ export function install(rt) {
     const botId = rt.chatOwners.get(session.id)
     if (botId === undefined) return
     for (const item of rt.displayItems(session.id, [event])) publish('message', { botId, sessionId: session.id, item })
-    if (event.type === 'tool/call') live()
+    if (event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'user/message') live()
   })
 
   const writing = new Map()
@@ -74,7 +72,10 @@ export function install(rt) {
     }
     const target = writing.get(frame.attemptId)
     if (target === undefined) return
-    if (frame.type === 'chunk' && frame.chunk?.type === 'text-delta') publish('stream', { ...target, attemptId: frame.attemptId, text: frame.chunk.text })
+    if (frame.type === 'chunk' && frame.chunk?.type === 'text-delta') {
+      publish('stream', { ...target, attemptId: frame.attemptId, text: frame.chunk.text })
+      live()
+    }
     else if (frame.type === 'end') {
       writing.delete(frame.attemptId)
       publish('stream', { ...target, attemptId: frame.attemptId, phase: 'end' })
@@ -121,7 +122,6 @@ export function install(rt) {
       clearInterval(keepalive)
       clearTimeout(liveTimer)
       offSaved()
-      offMobile()
       for (const controller of clients) leave(controller)
     }
   }, 'ds-bot: live feed')

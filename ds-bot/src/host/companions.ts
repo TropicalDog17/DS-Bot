@@ -246,12 +246,12 @@ export function notesService(rt) {
     },
     // listener({ cardId, text, requestId }) -> Promise<boolean>: true when it took the
     // reply (the board saves it on the card and delivers it). Returns the unsubscribe.
-    requestId: origin => `${origin}:${randomUUID()}`,
     async boardSaved(events) {
       for (const { event, ask, ...fields } of events) rt.cardEvent(event, 'board', threadOf(ask.botId, ask.cardId), ask, fields)
       if (events.length > 0) await rt.save({ required: true })
       rt.publishFeed?.('board.changed', {})
     },
+    answerBoardAsk: ({ id, answer, origin }) => rt.answerCard({ kind: 'board', id, answer, origin }),
     onBoardAsks({ read, answer }) {
       rt.boardAsks = () => read().map(ask => ({ ...ask, sessionId: threadOf(ask.botId, ask.cardId) }))
       rt.answerBoardAsk = answer

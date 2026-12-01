@@ -85,6 +85,7 @@ export function install(rt) {
       authorize: (deviceId, key, hello) => registry.authorize(deviceId, key, hello),
       handle: (method, params, request) => method === 'bot' ? callBot(params, request.signal) : Promise.reject(Object.assign(new Error(`Unknown method ${method}`), { code: 'METHOD_NOT_FOUND' })),
       onReadyCount: count => {
+        rt.publishFeed?.('live', {})
         if (count > 0 && feedUntap === null) {
           const running = link
           feedUntap = rt.feedTap((event, data) => running.emit(event, data))

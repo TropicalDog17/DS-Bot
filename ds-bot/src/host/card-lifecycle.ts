@@ -20,6 +20,7 @@ export function install(rt) {
     key: cardKey(kind, card.id), kind, id: card.id, sessionId, card,
     botId: card.botId ?? rt.chatOwners.get(sessionId) ?? rt.groupOwners.get(sessionId)?.botId ?? rt.pastOwners.get(sessionId)?.botId,
     roomId: card.roomId ?? rt.groupOwners.get(sessionId)?.roomId,
+    threadId: rt.groupOwners.get(sessionId)?.threadId,
   })
   const emit = (event, entry) => rt.afterSaveEvent(event, entry)
   const openCards = () => [
@@ -40,7 +41,7 @@ export function install(rt) {
     const card = rt.own(rows(kind), sessionId)
     if (card === undefined || (card.answering !== undefined && accepted !== card.answering && outcome !== 'removed')) return false
     delete rows(kind)[sessionId]
-    if (typeof card.callId === 'string') {
+    if (outcome !== 'answered' && typeof card.callId === 'string') {
       const target = card.callSessionId ?? sessionId
       state.closedCards[target] = { ...rt.own(state.closedCards, target), [card.callId]: outcome }
     }
@@ -51,6 +52,13 @@ export function install(rt) {
     const question = close('question', sessionId, outcome)
     const view = close('view', sessionId, outcome)
     return question || view
+  }
+  const closeRoom = (roomId, threadId, outcome: Outcome) => {
+    let changed = false
+    for (const [sessionId, owner] of rt.groupOwners) {
+      if (owner.roomId === roomId && owner.threadId === threadId) changed = closeSession(sessionId, outcome) || changed
+    }
+    return changed
   }
   const move = (from, to) => {
     for (const kind of ['question', 'view'] as const) {
@@ -98,7 +106,9 @@ export function install(rt) {
 
   async function answerCard({ kind, sessionId: sessionRef, id, answer, requestId, origin }) {
     if (kind === 'approval') {
+      const card = rt.approvalsView().find(entry => entry.id === id)
       rt.answerApproval(id, answer)
+      if (origin !== undefined) rt.recordSurfaceUse(card?.roomId ?? card?.botId, origin)
       return true
     }
     if (kind === 'board') {
@@ -116,7 +126,7 @@ export function install(rt) {
     const reply = kind === 'question' ? questionReply(card, answer) : viewReply(card, answer.action, answer.values)
     if (reply === undefined) throw invalid('Nothing to send')
     const message = createUserMessage({ content: [{ type: 'text', text: reply.text }], source: {
-      ...reply.source, cardAnswerId: cardKey(kind, card.id), ...(requestId === undefined ? {} : { rpcId: requestId }),
+      ...reply.source, cardAnswerId: cardKey(kind, card.id), ...(origin === undefined ? {} : { surfaceOrigin: origin }), ...(requestId === undefined ? {} : { rpcId: requestId }),
     } })
     const picked = kind === 'question' ? (answer?.selected?.join(', ') || answer?.custom || reply.text) : answer.action
     card.answering = { message, picked, origin }
@@ -144,10 +154,14 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    openCard: open, closeCardsForSession: closeSession, moveCards: move, openCards,
+    openCard: open, closeCardsForSession: closeSession, closeCardsForRoom: closeRoom, moveCards: move, openCards,
     answerCard, dismissCard, recoverCardAnswers: recover,
     questionCard: id => openCards().find(entry => entry.kind === 'question' && entry.id === id),
-    promptCards: kind => Object.fromEntries(Object.entries(rows(kind)).filter(([, card]: [string, any]) => card.answering === undefined)),
+    historicalCards: () => state.closedCards,
+    secretRequestCards: () => state.secretRequests ?? {},
+    promptCards: kind => Object.fromEntries(openCards().filter(entry => entry.kind === kind).map(entry => [entry.sessionId,
+      entry.roomId === undefined ? entry.card : { ...entry.card, botId: entry.botId, roomId: entry.roomId, threadId: entry.threadId, sessionId: entry.sessionId },
+    ])),
     cardEvent: (event, kind: Kind, sessionId, card, fields = {}) => emit(event, { ...describe(kind, sessionId, card), ...fields }),
   })
   ctx.effect(() => { void recover().catch(error => rt.warn('ds-bot: card recovery failed: %s', error)) }, 'ds-bot: recover card answers')

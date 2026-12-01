@@ -5,6 +5,7 @@ import type { Room } from '../../connection.ts'
 import { useTeam } from '../../team/context.tsx'
 import { t } from '../../ui/i18n.ts'
 import { useTheme, type as typeScale } from '../../ui/tokens.ts'
+import { Dock } from './dock.tsx'
 import { Composer } from './composer.tsx'
 import { Markdown } from './markdown.tsx'
 
@@ -12,7 +13,7 @@ interface Line { seq?: number; kind?: string; text?: string; name?: string }
 interface Thread { root?: Line; rows: Line[]; active: boolean }
 
 export function GroupThread({ room, rootSeq, close }: { room: Room; rootSeq: number; close: () => void }) {
-  const { call, onFeed } = useTeam()
+  const { call, onFeed, team } = useTeam()
   const { p } = useTheme()
   const [thread, setThread] = useState<Thread>()
   const [error, setError] = useState<string>()
@@ -44,6 +45,9 @@ export function GroupThread({ room, rootSeq, close }: { room: Room; rootSeq: num
     catch (failure) { setError(String(failure instanceof Error ? failure.message : failure)) }
     finally { setSending(false) }
   }
+  const approvals = (team?.work?.approvals ?? []).filter(item => item.roomId === room.id && item.threadId === rootSeq)
+  const question = Object.values(team?.questions ?? {}).find(item => item.roomId === room.id && item.threadId === rootSeq)
+  const [expanded, expand] = useState<string | null>(null)
   const lines = thread === undefined ? [] : [thread.root, ...thread.rows].filter((line): line is Line => line !== undefined)
   return (
     <Modal animationType="slide" onRequestClose={close}>
@@ -63,6 +67,7 @@ export function GroupThread({ room, rootSeq, close }: { room: Room; rootSeq: num
             ))}
             {error ? <Text accessibilityRole="alert" style={{ color: p.danger }}>{error}</Text> : null}
           </ScrollView>
+          {question !== undefined || approvals.length > 0 ? <Dock question={question} sessionId={question?.sessionId ?? room.id} approvals={approvals} call={call} p={p} expanded={expanded} onExpand={expand} /> : null}
           {thread !== undefined && !sending ? <Composer name={room.name} running={thread.active} canQueue={false} canStop={thread.active} canAttach={false}
             onSend={send} onStop={() => { void call('group-thread-stop', address).catch(failure => setError(String(failure?.message ?? failure))) }} p={p} /> : null}
         </KeyboardAvoidingView>

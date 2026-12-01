@@ -4,7 +4,7 @@ import type { Surface } from './send-policy.ts'
 export function pushSurfaces(kind: string, preference: string | undefined, last: Surface | undefined): Surface[] {
   const preferred = preference === 'phone' ? 'phone' : preference === 'telegram' ? 'im' : last ?? 'phone'
   if (kind === 'question' || kind === 'approval' || kind === 'board' || kind === 'secret') {
-    return preferred === 'im' ? ['im', 'phone'] : ['phone']
+    return preferred === 'phone' ? ['phone'] : [preferred, 'phone']
   }
   return [preferred]
 }
@@ -22,6 +22,8 @@ export function install(rt) {
   const active = new Map()
   const completed = new Map()
   const visible = new Map()
+  const writing = new Map()
+  let deliveryId = 0
 
   const place = (sessionId) => {
     const room = rt.roomOf(sessionId)
@@ -43,15 +45,29 @@ export function install(rt) {
   }
 
   const publish = (event, data) => rt.publishFeed(event, { revision: state.revision, ...data })
+  const publishSaved = (session, event, payload) => {
+    const data = { ...payload, deliveryId: ++deliveryId }
+    const release = rt.captureDelivery?.(data)
+    const flushed = Promise.resolve().then(() => ctx.sessions.flush(session))
+      .then(() => true, error => { rt.warn('ds-bot: delivery event could not be saved: %s', error); return false })
+    const key = session.id
+    const run = (writing.get(key) ?? Promise.resolve()).then(async () => {
+      if (await flushed) publish(event, data)
+    }).finally(() => {
+      release?.()
+      if (writing.get(key) === run) writing.delete(key)
+    })
+    writing.set(key, run)
+  }
   rt.pushSurfaces = (kind, entry) => routes(kind, entry.roomId ?? entry.botId, entry.sessionId)
+  rt.allowUnboundPush = () => state.prefs?.pushSurface === 'telegram'
   rt.recordSurfaceUse = recordUse
-  rt.deliveryPlace = place
-  rt.roomDelivery = (room, line, root) => {
+  rt.roomDelivery = (room, line, root, written) => {
     const type = line.threadId !== undefined ? 'thread.line' : 'room.line'
     rt.afterSaveEvent(type, {
       ...place(room.sessionId ?? room.id), roomId: room.id, botId: line.botId, threadId: line.threadId,
       rootSeq: line.threadId, line, root, push: routes('reply', room.id, room.sessionId ?? room.id),
-    })
+    }, written)
     void rt.save().catch(() => {})
   }
 
@@ -76,8 +92,9 @@ export function install(rt) {
         break
       case 'user/message': {
         const source = event.data?.source
-        if (source?.kind === 'user' || typeof source?.rpcId === 'string') {
-          recordUse(target.conversation, surfaceOf(source.rpcId))
+        if (source?.kind === 'user' || typeof source?.rpcId === 'string' || source?.surfaceOrigin !== undefined) {
+          const surface = source.surfaceOrigin ?? surfaceOf(source.rpcId)
+          recordUse(target.conversation, surface)
           if (active.has(id) || target.roomId !== undefined) sendState(id, active.has(id) ? 'running' : 'idle')
         }
         break
@@ -90,27 +107,26 @@ export function install(rt) {
         const push = routes('reply', target.conversation, id)
         if (!called) {
           completed.set(id, { text, push })
-          publish('step', { ...target, text, push: push.includes('im') ? ['im'] : [] })
+          publishSaved(session, 'step', { ...target, text, push: push.includes('im') ? ['im'] : [] })
           visible.set(id, push.includes('im'))
         }
         break
       }
       case 'deliverables/presented': {
         const files = (event.data?.files ?? []).filter(file => typeof file?.path === 'string')
-        if (files.length > 0 && target.roomId === undefined) publish('step', { ...target, files, push: routes('reply', target.conversation, id) })
+        if (files.length > 0 && target.roomId === undefined) publishSaved(session, 'step', { ...target, files, push: routes('reply', target.conversation, id) })
         break
       }
       case 'tool/result': {
         if (target.roomId !== undefined) break
         const items = rt.displayItems(id, [event]).filter(item => item.kind === 'view')
-        if (items.length > 0) publish('step', { ...target, items, push: routes('reply', target.conversation, id) })
+        if (items.length > 0) publishSaved(session, 'step', { ...target, items, push: routes('reply', target.conversation, id) })
         break
       }
       case 'turn/end': {
         const answer = completed.get(id)
         if (answer !== undefined && (event.data?.reason === undefined || event.data.reason.kind === 'completed')) {
-          const push = answer.push.filter(surface => surface !== 'im' || visible.get(id) !== true)
-          publish('reply', { ...target, text: answer.text, push })
+          publishSaved(session, 'reply', { ...target, text: answer.text, push: answer.push, imDelivered: visible.get(id) === true })
         }
         completed.delete(id)
         visible.delete(id)

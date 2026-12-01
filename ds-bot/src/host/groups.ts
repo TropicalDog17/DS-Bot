@@ -243,7 +243,9 @@ export function install(rt) {
     } else if (memberLine(record)) {
       room.log = [...room.log, cutLine(record)].slice(-ROOM_LOG_MAX)
     }
-    rt.roomDelivery?.(room, record, record.threadId === undefined ? undefined : rt.ledger.record(bookOf(room.id), record.threadId))
+    const book = bookOf(room.id)
+    const root = record.threadId === undefined ? undefined : rt.ledger.record(book, record.threadId)
+    rt.roomDelivery?.(room, record, root, rt.ledger.written(book))
     return record
   }
 
@@ -1384,6 +1386,7 @@ export function install(rt) {
     if (Number.isInteger(rootRecord.threadId)) throw Object.assign(new Error('Replies can only be added to a top-level message'), { code: 'bot/invalid' })
     const clean = String(text ?? '').trim()
     if (clean === '') throw Object.assign(new Error('Write a message first'), { code: 'bot/invalid' })
+    rt.closeCardsForRoom(roomId, rootSeq, 'replied')
     if (options.origin !== undefined) rt.recordSurfaceUse(roomId, options.origin)
     const post: Record<string, any> = { text: clean, ...(options.mentions ? { mentions: options.mentions } : {}), ...(options.requestId === undefined ? {} : { request: options.requestId }) }
     const running = runningRound(room.id, rootSeq)

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { defineTool } from '../host/tool-schema.ts'
 import { dshHomeOf } from '../host/folders.ts'
@@ -97,21 +98,21 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     return result
   }
 
-  const asksOf = cards => Object.values(cards).flatMap(openAsks)
+  const asksOf = (cards, includeAnswering = false) => Object.values(cards).flatMap(card => openAsks(card, includeAnswering))
   const change = async (mutate, picked?) => {
     let events
     const result = await store.change(async data => {
-      const before = new Map(asksOf(data.cards).map(ask => [ask.id, ask]))
+      const before = new Map(asksOf(data.cards, true).map(ask => [ask.id, ask]))
       const result = await mutate(data)
       if (result?.error !== undefined) return result
-      const after = new Map(asksOf(data.cards).map(ask => [ask.id, ask]))
+      const after = new Map(asksOf(data.cards, true).map(ask => [ask.id, ask]))
       events = []
       for (const [id, ask] of before) {
         if (after.has(id)) continue
         const card = data.cards[ask.cardId]
         const reply = card?.notes?.at(-1)
         const replied = reply?.by === USER && reply.threadId === ask.threadId && reply.id !== id
-        const outcome = picked?.id === id ? 'answered' : replied ? 'replied' : !isOpen(card) ? 'removed' : 'expired'
+        const outcome = picked?.id === id ? picked.outcome : replied ? 'replied' : !isOpen(card) ? 'removed' : 'expired'
         events.push({ event: 'card.closed', ask, outcome, ...(outcome === 'answered' ? { picked: picked.answer } : {}) })
       }
       for (const [id, ask] of after) if (!before.has(id)) events.push({ event: 'card.open', ask })
@@ -123,16 +124,54 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     return result
   }
 
-  async function answerAsk({ id, answer, requestId, origin }) {
+  async function answerAsk({ id, answer, requestId, origin, fromReply = false }) {
     if (typeof id !== 'string' || id === '') return { error: 'This card is already closed', code: 'bot/stale' }
-    const rid = requestId ?? notes.requestId?.(origin)
+    const rid = requestId ?? `${origin}:${randomUUID()}`
+    const outcome = fromReply ? 'replied' : 'answered'
     const result = await change(data => {
       const ask = asksOf(data.cards).find(entry => entry.id === id)
       if (ask === undefined) return { error: 'This card is already closed', code: 'bot/stale' }
-      if (!ask.options.includes(answer)) return { error: 'Choose an option on the card', code: 'bot/invalid' }
-      return board.user.note(data.cards, ask.cardId, answer, { threadId: ask.threadId, answerTo: ask.id })
-    }, { id, answer })
-    return runUser(result, { requestId: rid, showError: true })
+      if (!fromReply && !ask.options.includes(answer)) return { error: 'Choose an option on the card', code: 'bot/invalid' }
+      const result = board.user.note(data.cards, ask.cardId, answer, { threadId: ask.threadId, answerTo: ask.id })
+      if (result.error === undefined) {
+        ;(result.card.answeringAsks ??= {})[id] = { id, outcome, answer, requestId: rid, effects: result.effects }
+      }
+      return result
+    })
+    if (result.error !== undefined) return result
+    return finishAsk(result.card, result.card.answeringAsks[id])
+  }
+
+  const deliveringAsks = new Map()
+  async function finishAsk(card, entry) {
+    const active = deliveringAsks.get(entry.id)
+    if (active !== undefined) return active
+    const delivery = (async () => {
+      const delivered = await runUser({ card, effects: entry.effects }, { requestId: entry.requestId, showError: true })
+      if (delivered.error !== undefined) return delivered
+      return change(data => {
+        const current = data.cards[card.id]
+        if (current?.answeringAsks?.[entry.id]?.requestId !== entry.requestId) return {}
+        delete current.answeringAsks[entry.id]
+        if (Object.keys(current.answeringAsks).length === 0) delete current.answeringAsks
+        return { card: current }
+      }, entry)
+    })().finally(() => deliveringAsks.delete(entry.id))
+    deliveringAsks.set(entry.id, delivery)
+    return delivery
+  }
+
+  const recoverAsks = async () => {
+    await roster.ready()
+    if (disposed || store.readOnly()) return
+    for (const card of Object.values<any>(store.read().cards)) {
+      if (!isOpen(card)) continue
+      for (const pending of Object.values<any>(card.answeringAsks ?? {})) {
+        if (disposed) return
+        const result = await finishAsk(card, pending)
+        if (result.error !== undefined) warn('ds-bot-board: recovering a saved answer on %s failed: %s', card.id, result.error)
+      }
+    }
   }
 
   const tool = defineTool({
@@ -327,8 +366,14 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
         return change(data => board.user.seen(data.cards, String(body.id ?? ''), typeof body.threadId === 'string' ? body.threadId : undefined))
       case 'cancel':
         return runUser(await change(data => settleWaits(data, board.user.cancel(data.cards, String(body.id ?? ''), body.reason), { finish: true })))
-      case 'answer':
-        return answerAsk({ id: body.askId, answer: body.answer, requestId: undefined, origin })
+      case 'answer': {
+        try {
+          await notes.answerBoardAsk({ id: body.askId, answer: body.answer, origin })
+          return {}
+        } catch (error) {
+          return { error: String(error?.message ?? error), code: error?.code }
+        }
+      }
       case 'note':
         return userNote(String(body.id ?? ''), body.text, undefined, {
           ...(typeof body.threadId === 'string' ? { threadId: body.threadId } : {}),
@@ -346,14 +391,6 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     if (result.error !== undefined) return result
     const after = await run(result.card, result.effects, { requestId })
     return showError && after?.error !== undefined ? after : result
-  }
-  async function replyToAsk(askId, text, requestId) {
-    const result = await change(data => {
-      const ask = asksOf(data.cards).find(entry => entry.id === askId)
-      if (ask === undefined) return { error: 'This card is already closed', code: 'bot/stale' }
-      return board.user.note(data.cards, ask.cardId, text, { threadId: ask.threadId, answerTo: ask.id })
-    })
-    return runUser(result, { requestId, showError: true })
   }
   async function userNote(id, text, requestId?, threadRef?) {
     const result = await change(data => board.user.note(data.cards, id, text, threadRef))
@@ -512,7 +549,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       if (isBlankNote(line)) return { error: 'Write a note first.' }
       const error = noteLengthError(line)
       if (error !== undefined) return { error }
-      const result = askId === undefined ? await userNote(cardId, line, requestId) : await replyToAsk(askId, line, requestId)
+      const result = askId === undefined ? await userNote(cardId, line, requestId) : await answerAsk({ id: askId, answer: line, requestId, origin: 'im', fromReply: true })
       return result.error === undefined ? true : askId === undefined ? false : { error: result.error }
     }),
     roster.addRoutingPart?.(() => openCardsDigest()),
@@ -540,6 +577,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     }),
   ]
   // No times: every change of this text adds a new snapshot to the Main Bot's context.
+  void recoverAsks().catch(error => warn('ds-bot-board: recovering saved answers failed: %s', error))
   function openCardsDigest() {
     const open = Object.values<any>(store.read().cards).filter(isOpen).sort((a, b) => a.createdAt - b.createdAt)
     if (open.length === 0) return 'Open cards: none.'

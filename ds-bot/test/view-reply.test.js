@@ -41,7 +41,7 @@ async function start() {
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {}, unarchiveSession: async () => {} },
     sessionController: {
       create: async () => ({ sessionId: 's1' }),
-      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup(message) { sent.push({ sessionId, message }) } } }),
+      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, inbox: { nextTurn: sent.filter(entry => entry.sessionId === sessionId).map(entry => entry.message) }, followup(message) { sent.push({ sessionId, message }) } } }),
       selectModel: async () => {},
     },
     sessionTitle: { rename: async () => {} },
@@ -148,7 +148,7 @@ test('show_view registers an interactive card, refuses a group and a display-onl
   assert.ok(body.length > 0)
 })
 
-test('view-reply claims the card, refuses a stale or invalid answer, and restores the card when queueing fails', async (t) => {
+test('view-reply claims the card, refuses a stale or invalid answer, and retains the picked answer for recovery when flushing fails', async (t) => {
   const { show, call, team, sent, failFlush, stop } = await start()
   t.after(stop)
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
@@ -162,7 +162,7 @@ test('view-reply claims the card, refuses a stale or invalid answer, and restore
   const stale = await call('view-reply', { sessionId: 'writer-now', viewId: 'gone', action: 'pick', values: { selected: ['A'] } })
   assert.equal(stale.ok, false)
   assert.equal(stale.error.code, 'bot/stale')
-  assert.equal(stale.error.message, 'This view is no longer open')
+  assert.equal(stale.error.message, 'This card is already closed')
   assert.equal((await team()).views['writer-now'].id, pending.id)
 
   const invalid = await call('view-reply', { sessionId: 'writer-now', viewId: pending.id, action: 'pick', values: { selected: [] } })
@@ -177,12 +177,12 @@ test('view-reply claims the card, refuses a stale or invalid answer, and restore
   assert.equal(failed.ok, false)
   assert.match(failed.error.message, /flush failed/)
   assert.equal(sent.length, 1)
-  assert.equal((await team()).views['writer-now'].id, pending.id)
-  sent.length = 0
-
+  assert.equal((await team()).views['writer-now'], undefined)
+  assert.equal(rt.state.views['writer-now'].answering.picked, 'pick')
+  const second = await call('view-reply', { sessionId: 'writer-old', viewId: pending.id, action: 'pick', values: { selected: ['B', 'nope'] } })
+  assert.equal(second.error.code, 'bot/stale')
   failFlush(undefined)
-  const answered = await call('view-reply', { sessionId: 'writer-old', viewId: pending.id, action: 'pick', values: { selected: ['B', 'nope'] } })
-  assert.equal(answered.ok, true)
+  await rt.recoverCardAnswers()
   assert.equal((await team()).views['writer-now'], undefined)
   assert.equal((await team()).questions['writer-now'].question, 'Keep me')
   assert.equal(sent.length, 1)
@@ -199,7 +199,7 @@ test('view-reply claims the card, refuses a stale or invalid answer, and restore
   assert.deepEqual(payload.views[0].view, CHOICES)
 
   const again = await call('view-reply', { sessionId: 'writer-now', viewId: pending.id, action: 'pick', values: { selected: ['A'] } })
-  assert.equal(again.error.message, 'This view is no longer open')
+  assert.equal(again.error.message, 'This card is already closed')
 })
 
 test('dismiss-view drops the open view, keeps it as a closed card, and leaves a question card alone', async (t) => {
@@ -216,7 +216,7 @@ test('dismiss-view drops the open view, keeps it as a closed card, and leaves a 
   assert.equal(open.views['writer-now'], undefined)
   assert.equal(open.questions['writer-now'].question, 'Keep me')
   assert.deepEqual(open.closedCards, { 'writer-now': { 'call-1': 'dismissed' } })
-  assert.equal((await call('dismiss-view', { sessionId: 'writer-now' })).ok, true)
+  assert.equal((await call('dismiss-view', { sessionId: 'writer-now' })).error.code, 'bot/stale')
   assert.equal((await call('dismiss-question', { sessionId: 'writer-now' })).ok, true)
   assert.deepEqual((await team()).closedCards, { 'writer-now': { 'call-1': 'dismissed', 'q-call': 'dismissed' } })
 })
@@ -359,7 +359,7 @@ test('ask_user puts several questions on one card, and one answer settles them a
   assert.equal(answered.ok, true)
   assert.equal((await team()).questions['writer-now'], undefined)
   assert.equal(sent.length, 1)
-  assert.deepEqual(sent[0].message.source, { kind: 'user-question-reply', callId: 'many-call', outcome: 'answered' })
+  assert.deepEqual(sent[0].message.source, { kind: 'user-question-reply', callId: 'many-call', outcome: 'answered', cardAnswerId: `q:${card.id}`, surfaceOrigin: 'web' })
   const payload = JSON.parse(sent[0].message.content[0].text)
   assert.deepEqual(payload.answers, [
     { id: first.id, selected: ['Merge'] },

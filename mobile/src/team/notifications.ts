@@ -40,11 +40,11 @@ export function messageNotification(boot: string, value: unknown): PhoneNotifica
 }
 
 export function cardNotification(value: unknown): PhoneNotification | undefined {
-  const notice = value as { key?: string; kind?: string; botId?: string; roomId?: string; name?: string; title?: string; text?: string; cardId?: string } | null
+  const notice = value as { key?: string; kind?: string; botId?: string; roomId?: string; name?: string; title?: string; text?: string; cardId?: string; rootSeq?: number } | null
   if (typeof notice?.key !== 'string' || typeof notice.kind !== 'string' || notice.kind === 'view') return undefined
   const target: NotificationTarget = notice.kind === 'board'
     ? { kind: 'board', id: notice.cardId ?? '' }
-    : notice.roomId === undefined ? { kind: 'bot', id: notice.botId ?? '' } : { kind: 'room', id: notice.roomId }
+    : notice.roomId === undefined ? { kind: 'bot', id: notice.botId ?? '' } : { kind: 'room', id: notice.roomId, ...(Number.isInteger(notice.rootSeq) ? { rootSeq: notice.rootSeq } : {}) }
   if (target.id === '') return undefined
   return {
     key: notice.key, cardKey: notice.key, target, title: notice.title ?? notice.name ?? 'DS Bot',

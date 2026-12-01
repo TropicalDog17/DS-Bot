@@ -1,3 +1,4 @@
+import { roomEvent, watchSurface } from './surface-feed.ts'
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.ts'
@@ -907,52 +908,29 @@ export function RelayEvent({ reply, bot, sessionId, actions }) {
   return null
 }
 
-const settledRows = new Map()
-
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useUi, useWork }) {
   const [live, setLive] = useState({ replies: [], speaking: [] })
   useEffect(() => {
     if (done) return undefined
-    let stop = false
-    let timer
-    let seen = ''
-    const tick = async () => {
+    return watchSurface(actions.onSurfaceEvent, (event, data) => roomEvent(event, data, sessionId), async current => {
       const result = await actions.roomProgress(sessionId)
-      if (stop) return
-      const entry = (result ?? []).find(item => item.callId === callId) ?? (result ?? [])[0]
-      const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : ''
-      if (entry && key !== seen) { seen = key; setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() }) }
-      timer = setTimeout(tick, document.hidden ? 5000 : 1000)
-    }
-    void tick()
-    return () => { stop = true; clearTimeout(timer) }
-  }, [done, sessionId, callId])
+      if (!current()) return
+      const entry = result?.find(item => item.callId === callId)
+      setLive({ replies: entry?.replies ?? [], speaking: (entry?.speaking ?? []).flat() })
+    })
+  }, [actions, done, sessionId, callId])
   const resultText = done ? contentText(content) : ''
   const range = done ? relayRange(resultText) : undefined
   const rowsKey = range === undefined ? undefined : `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}`
-  const [view, setView] = useState(() => (rowsKey === undefined ? null : settledRows.get(rowsKey) ?? null))
-  const quietKey = view?.open === true && view.active !== true ? roster.revision : undefined
+  const [view, setView] = useState(null)
   useEffect(() => {
     if (rowsKey === undefined) return undefined
-    const known = settledRows.get(rowsKey)
-    if (known !== undefined) { setView(known); return undefined }
-    let stop = false
-    let timer
-    let seen = ''
-    const tick = async () => {
+    setView(null)
+    return watchSurface(actions.onSurfaceEvent, (event, data) => roomEvent(event, data, sessionId), async current => {
       const next = await actions.groupRows(sessionId, range.from, range.to, range.anchor)
-      if (stop) return
-      if (next !== null && Array.isArray(next?.rows)) {
-        if (!next.open) settledRows.set(rowsKey, next)
-        const key = JSON.stringify(next)
-        if (key !== seen) { seen = key; setView(next) }
-        if (!next.open || next.active !== true) return
-      }
-      timer = setTimeout(tick, document.hidden ? 5000 : 1000)
-    }
-    void tick()
-    return () => { stop = true; clearTimeout(timer) }
-  }, [rowsKey, quietKey])
+      if (current() && next !== null && Array.isArray(next?.rows)) setView(next)
+    })
+  }, [actions, rowsKey])
   let replies = live.replies
   let broken = false
   if (range !== undefined) {

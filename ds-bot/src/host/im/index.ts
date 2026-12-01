@@ -389,6 +389,7 @@ export function install(rt) {
   })
 
   const setStatus = (id, next) => {
+    rt.publishFeed('live', {})
     // Adapter errors can echo platform responses that quote the token; keep them out of the UI and logs.
     if (typeof next.error === 'string' && next.error !== '') return statuses.set(id, { ...next, error: rt.redactSecrets(next.error), at: Date.now() })
     return statuses.set(id, { ...next, at: Date.now() })
@@ -763,7 +764,7 @@ export function install(rt) {
     roomRequests.set(requestId, { conn, chat: msg.chat, messageId: msg.messageId, roomId })
     if (rootSeq !== undefined) {
       if (threadRoutes.size >= 1000) threadRoutes.delete(threadRoutes.keys().next().value)
-      threadRoutes.set(inRoomThread(roomId, rootSeq), { conn, chat: msg.chat, chatKey: msg.chat.key })
+      threadRoutes.set(inRoomThread(roomId, rootSeq), { conn, chat: msg.chat, chatKey: msg.chat.key, senderId: msg.sender.id })
     }
   }
 
@@ -1022,6 +1023,7 @@ export function install(rt) {
 
   const sendOpenCard = async (conn, entry) => {
     const { key, kind, card, botId, sessionId, roomId } = entry
+    if (rt.allowUnboundPush() === true && conn.platform !== 'telegram') return
     const bot = rt.botOf(botId)
     if (bot === undefined) return
     const supportsButtons = imPlatform(conn.platform)?.buttons === true
@@ -1437,15 +1439,24 @@ ${card.title}` : ''}`)
     void next.then(() => { if (sessionLanes.get(sessionId) === next) sessionLanes.delete(sessionId) })
   }
   const destinationOf = (entry) => {
+    const forced = rt.allowUnboundPush() === true
     if (entry.threadId !== undefined) {
+      const binding = `room:${entry.roomId}`
       const route = threadRoutes.get(inRoomThread(entry.roomId, entry.threadId))
-      if (route !== undefined && runners.has(route.conn.id)) return route
+      const conn = route === undefined ? undefined : connections()[route.conn.id]
+      if (conn !== undefined && runners.has(conn.id) && paired(conn, route.senderId) && bindingOf(conn, route.chatKey) === binding) return { ...route, conn }
+      for (const [id, runtime] of runtimes) {
+        const saved = connections()[id]
+        if (saved?.platform !== 'telegram' || !runners.has(id) || (saved.paired ?? []).length === 0) continue
+        const root = (Object.values(runtime.data.threadLinks) as any[]).find(link => link.isRoot && link.roomId === entry.roomId && link.rootSeq === entry.threadId && bindingOf(saved, link.chatKey) === binding)
+        if (root !== undefined) return { conn: saved, chatKey: root.chatKey, chat: chatOf(saved, root.chatKey) }
+      }
     }
     const direct = origin.deliveryOf(entry.sessionId)
-    if (direct !== undefined) return direct
-    if (state.prefs?.pushSurface !== 'telegram') return undefined
+    if (direct !== undefined && (!forced || direct.conn.platform === 'telegram')) return direct
+    if (!forced) return undefined
     for (const conn of Object.values(connections())) {
-      if (!runners.has(conn.id)) continue
+      if (conn.platform !== 'telegram' || !runners.has(conn.id)) continue
       for (const { chatKey, chat, target } of targetsOf(conn)) {
         if (target === undefined || (entry.roomId === undefined ? target.botId !== entry.botId : target.roomId !== entry.roomId)) continue
         const home = isForum(chat) ? knownTopics(conn, chatKey)?.home : undefined
@@ -1506,6 +1517,13 @@ ${card.title}` : ''}`)
     })
   }
 
+  const captured = new Map()
+  rt.captureDelivery = entry => {
+    if (!entry.push.includes('im')) return
+    const route = destinationOf(entry)
+    if (route !== undefined) captured.set(entry.deliveryId, route)
+    return () => captured.delete(entry.deliveryId)
+  }
   const stopWatchingDelivery = rt.feedTap((event, entry) => {
     if (event !== 'step' && event !== 'reply' && event !== 'room.line' && event !== 'thread.line') return
     if (entry.line?.request !== undefined) {
@@ -1515,8 +1533,8 @@ ${card.title}` : ''}`)
         if (heard.roomId === entry.roomId) void rememberThreadLine(heard.conn, heard.chat.key, heard, entry.roomId, entry.threadId ?? entry.line.seq, entry.threadId === undefined)
       }
     }
-    if (!entry.push.includes('im')) return
-    const reply = destinationOf(entry)
+    if (!entry.push.includes('im') || (event === 'reply' && entry.imDelivered === true)) return
+    const reply = entry.deliveryId === undefined ? destinationOf(entry) : captured.get(entry.deliveryId)
     if (reply === undefined) return
     if (entry.line !== undefined) { void sendRoomLine(reply, entry).catch(error => rt.warn('ds-bot: im room line failed: %s', error)); return }
     const sendAt = (chatKey) => {
@@ -1571,6 +1589,7 @@ ${card.title}` : ''}`)
       origin.clear()
       threadRoutes.clear()
       rootPending.clear()
+      captured.clear()
       roomRequests.clear()
       return Promise.all([...runners.keys()].map(stop)).then(async () => {
         for (const held of runtimes.values()) if (held.timer !== undefined) clearTimeout(held.timer)

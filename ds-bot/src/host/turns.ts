@@ -828,6 +828,7 @@ export function install(rt) {
           }
         } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
           if (rt.roomOf(id) && source.kind === 'user') {
+            if (rt.closeCardsForRoom(rt.roomOf(id).id, undefined, 'replied')) void rt.save().catch(() => {})
             const content = Array.isArray(event.data.content) ? event.data.content : []
             const images = content.filter(block => block?.type === 'image' && !block.offloaded).map(block => block.attachment)
             const files = content.filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)

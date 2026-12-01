@@ -177,6 +177,7 @@ test('outbound: assistant text and member lines go out; hidden turns, user and s
   s.imTurn('a')
   s.fake.sent.length = 0
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'visible reply' }] } })
+  await s.flush()
   assert.equal(s.fake.sent.length, 1)
   assert.equal(s.fake.sent[0].text, 'visible reply')
   s.rt.state.exchangeTurns.a = [7]
@@ -2225,4 +2226,34 @@ test('a deleted topic is forgotten and the next line makes a new one', async (t)
   await s.flush()
   assert.deepEqual(s.fake.topicCalls.map(call => call[0]), ['create', 'create'])
   assert.equal(s.fake.sent.at(-1).chat.key, '-100#101')
+})
+
+test('Telegram sends group replies under the root and accepts a reply to any chain message', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const saved = s.rt.state.im.connections[conn.id]
+  saved.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  saved.chats.g1 = { kind: 'group', title: 'Group One', target: { roomId: 'r1' } }
+  await s.rt.save()
+  await gm(s, 'u1', 'Start')
+  s.imTurn('r1')
+  const room = s.rt.roomOf('r1')
+  const root = s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Ready?' })
+  await s.rt.save()
+  await s.flush()
+  const rootMessage = s.fake.sent.length
+  assert.equal(s.fake.sent.at(-1).text, '**Writer**: Ready?')
+
+  const accepted = []
+  s.rt.sendMessage = async command => { accepted.push(command) }
+  await gm(s, 'u1', 'Yes', { replyTo: rootMessage, mentioned: false, messageId: 100 })
+  assert.deepEqual([accepted[0]?.sessionId, accepted[0]?.rootSeq], ['r1', root.seq])
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Shipping now', threadId: root.seq })
+  await s.rt.save()
+  await s.flush()
+  const childMessage = s.fake.sent.length
+  assert.equal(s.fake.sent.at(-1).replyTo, rootMessage)
+  await gm(s, 'u1', 'Thanks', { replyTo: childMessage, mentioned: false, messageId: 101 })
+  assert.deepEqual([accepted[1]?.sessionId, accepted[1]?.rootSeq], ['r1', root.seq])
 })
