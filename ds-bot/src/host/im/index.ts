@@ -663,7 +663,7 @@ export function install(rt) {
     }
     const thread = rt.cardSession?.(pushed.botId, pushed.cardId)
     if (thread !== undefined) {
-      await rt.dispatch.sendUser({ sessionId: thread, content: [{ type: 'text', text: body }], requestId, steer: true })
+      await rt.sendMessage({ sessionId: thread, content: [{ type: 'text', text: body }], requestId, origin: 'im' })
       return true
     }
     origin.forgetRequest(requestId)
@@ -844,7 +844,7 @@ export function install(rt) {
         await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
         return
       }
-      const stopped = target.botId !== undefined ? await rt.stopChat(target.botId) : await rt.stopRoomWork(target.roomId)
+      const stopped = await rt.stopTurn(target)
       await sendText(conn, msg.chat, text(stopped ? 'stopped' : 'idle'))
       return
     }
@@ -892,7 +892,7 @@ export function install(rt) {
     if (content.length === 0) return
     const requestId = `im:${conn.platform}:${randomUUID()}`
     origin.rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
-    await rt.dispatch.sendUser({ sessionId, content, requestId, steer: true })
+    await rt.sendMessage({ sessionId, content, requestId, origin: 'im' })
   }
 
   const recordChat = async (conn, base, seen) => {

@@ -201,7 +201,10 @@ export function createReplyOrigin({
       const entry = requests.get(rpcId)
       forgetRequest(rpcId)
       if (entry === undefined) drop(sessionId)
-      else claim(sessionId, entry)
+      else {
+        reset(sessionId)
+        claim(sessionId, entry)
+      }
     } else if (source?.kind === REPLY_KIND || !groupPost) {
       drop(sessionId)
     }

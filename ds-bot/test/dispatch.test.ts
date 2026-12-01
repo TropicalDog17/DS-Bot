@@ -294,23 +294,23 @@ test('sendReply, sendGroupTurn, sendNotice, and resend route through the outbox 
   assert.match(resentCall[1].content[0].text ?? '', /DeepSeek Harness restarted before it could reach you/)
 })
 
-test('sendUser resolves Bot ids, past Parts, and rooms to their current Session and forwards steer mode', async () => {
+test('sendMessage resolves Bot ids, past Parts, and rooms to their current Session and queues idle chats', async () => {
   const f = makeFixture()
   f.state.bots.a.sessionId = 'a-part-2'
   f.state.bots.a.segments = [{ sessionId: 'a-part-1' }]
   f.pastOwners.set('a-part-1', { botId: 'a' })
   f.pastOwners.set('r1-old', { roomId: 'r1' })
 
-  await f.dispatch.sendUser({ sessionId: 'a', content: [{ type: 'text', text: 'hi' }], requestId: 'u1' })
-  await f.dispatch.sendUser({ sessionId: 'a-part-1', content: [{ type: 'text', text: 'past' }], requestId: 'u2', steer: true })
-  await f.dispatch.sendUser({ sessionId: 'r1', content: [{ type: 'text', text: 'group' }], requestId: 'u3' })
-  await f.dispatch.sendUser({ sessionId: 'r1-old', content: [{ type: 'text', text: 'old group' }], requestId: 'u4' })
+  await f.dispatch.sendMessage({ sessionId: 'a', content: [{ type: 'text', text: 'hi' }], requestId: 'u1' })
+  await f.dispatch.sendMessage({ sessionId: 'a-part-1', content: [{ type: 'text', text: 'past' }], requestId: 'u2', intent: 'steer' })
+  await f.dispatch.sendMessage({ sessionId: 'r1', content: [{ type: 'text', text: 'group' }], requestId: 'u3' })
+  await f.dispatch.sendMessage({ sessionId: 'r1-old', content: [{ type: 'text', text: 'old group' }], requestId: 'u4' })
 
   assert.deepEqual(
     f.prompts.map(p => [p.sessionId, p.mode, p.requestId]),
     [
       ['a-part-2', 'queue', 'u1'],
-      ['a-part-2', 'steer', 'u2'],
+      ['a-part-2', 'queue', 'u2'],
       ['r1-cur', 'queue', 'u3'],
       ['r1-cur', 'queue', 'u4'],
     ],

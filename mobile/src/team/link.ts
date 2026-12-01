@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import type { RpcClient } from '../../../link/src/index.ts'
-import { callBot, callBotState, openLink, type TeamState } from '../connection.ts'
+import { API_VERSION, callBot, callBotState, openLink, type TeamState } from '../connection.ts'
 import { ensureUnlock } from './gate.ts'
 import { createNoticeCursor, type NoticeCursorAnswer } from './notices.ts'
 import { OPTIMISTIC, optimistic, withWrites, type Write } from './optimistic.ts'
@@ -213,13 +213,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity) {
         activeClient = client
         clientRef.current = client
         setLinked(true)
-        // The handshake: its api is null when the computer's DS Bot is too old for
-        // this app. The team read goes out with it, not after it: each is a round
-        // trip through the relay.
-        void poll()
-        const helloResult = await callBot<Hello>(client, 'hello', {}).catch(() => null)
+        const helloResult = await callBot<Hello>(client, 'hello', { api: [API_VERSION] }).catch(() => null)
         if (stopped) { void client.close(); return }
-        if (helloResult === null || helloResult.api === null) {
+        if (helloResult?.api !== API_VERSION) {
           if (activeClient === client) activeClient = undefined
           if (clientRef.current === client) clientRef.current = undefined
           setError(t('Update DS Bot on the computer to use this phone.'))
@@ -229,6 +225,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity) {
           scheduleReconnect()
           return
         }
+        void poll()
         hadLink = true
         failStreak = 0
         setHello(helloResult)

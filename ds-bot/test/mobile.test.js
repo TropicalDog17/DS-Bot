@@ -131,9 +131,9 @@ const relayResult = (seq, callId, result) => ({ seq, time: seq, type: 'tool/resu
 test('hello names the API version both sides speak, the capabilities and the notice cursor', async (t) => {
   const { call, stop } = start()
   t.after(stop)
-  const hello = (await call('hello', { client: { name: 'dsh-go', version: '1.0.0' }, api: [1] })).value
+  const hello = (await call('hello', { client: { name: 'dsh-go', version: '1.0.0' }, api: [API_VERSION] })).value
   assert.equal(hello.api, API_VERSION)
-  assert.equal(hello.apiMin, 1)
+  assert.equal(hello.apiMin, API_VERSION)
   assert.equal(hello.plugin.name, 'ds-bot')
   assert.match(hello.plugin.version, /^\d+\.\d+\.\d+/)
   assert.deepEqual(hello.capabilities, CAPABILITIES)
@@ -144,7 +144,7 @@ test('hello names the API version both sides speak, the capabilities and the not
   const later = (await call('hello', { api: [7] })).value
   assert.equal(later.api, null)
   assert.equal(later.apiMax, API_VERSION)
-  assert.equal((await call('hello', {})).value.api, API_VERSION)
+  assert.equal((await call('hello', {})).value.api, null)
 })
 
 test('roomItems turns a group Session into speaker-attributed items, oldest first', () => {

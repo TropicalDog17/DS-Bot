@@ -12,8 +12,8 @@ import { hourKeys } from './usage.ts'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
 
-export const API_VERSION = 1
-export const API_MIN = 1
+export const API_VERSION = 2
+export const API_MIN = API_VERSION
 export const CAPABILITIES = [
   'state',
   'state-avatar-refs',
@@ -229,7 +229,7 @@ export function install(rt) {
   rt.noticeCursor = () => ({ boot, seq })
 
   function hello(body) {
-    const offered = Array.isArray(body.api) ? body.api.filter(Number.isInteger) : [API_VERSION]
+    const offered = Array.isArray(body.api) ? body.api.filter(Number.isInteger) : []
     const common = offered.filter(version => version >= API_MIN && version <= API_VERSION)
     const rpc = rt.remoteRpc?.()
     return {

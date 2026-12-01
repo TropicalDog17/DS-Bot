@@ -1,3 +1,4 @@
+import { sendMode, type SendIntent, type Surface } from './send-policy.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import {
@@ -237,7 +238,6 @@ export interface GroupTurnInput {
   images?: unknown[]
   files?: unknown[]
   requests?: string[]
-  steer?: boolean
   askedBy?: string
   resumed?: boolean
 }
@@ -258,11 +258,14 @@ export interface NoticeInput {
   imOrigin?: string
 }
 
-export interface UserPromptInput {
+export interface SendMessage {
   sessionId: string
   content: unknown[]
   requestId?: string
-  steer?: boolean
+  intent?: SendIntent
+  origin?: Surface
+  rootSeq?: number
+  mentions?: unknown
 }
 
 export interface DispatchDeps {
@@ -315,7 +318,7 @@ export interface Dispatch {
   sendReply: (input: ReplyInput) => Promise<string>
   sendGroupTurn: (input: GroupTurnInput) => Promise<string>
   sendNotice: (input: NoticeInput) => Promise<string>
-  sendUser: (input: UserPromptInput) => Promise<void>
+  sendMessage: (input: SendMessage) => Promise<void>
   resend: (saved: SavedDelivery) => Promise<string>
   attachLong: (text: string, name: string) => Promise<AttachedMessage | undefined>
   fileText: (file: { name?: string }) => Promise<{ text: string; whole: boolean } | undefined>
@@ -735,7 +738,7 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
     return undefined
   }
 
-  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), steer = false }: UserPromptInput): Promise<void> {
+  async function sendMessage({ sessionId: ref, content, requestId = randomUUID(), intent = 'auto', origin }: SendMessage): Promise<void> {
     const past = pastOwnerOf(ref)
     const room = roomOf(ref)
     const sessionId = resolveOwnThread(ref, past)
@@ -743,10 +746,13 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
         : past !== undefined ? sessionOfRoom(roomOf(past.roomId)) : ref)
       ?? ref
     await ensureCapabilities(sessionId)
+    const chat = room !== undefined || past?.roomId !== undefined || roomOf(sessionId) !== undefined ? 'group' : 'own'
+    const mode = sendMode(chat, isRunning(sessionId), intent)
+    const id = origin !== undefined && !requestId.startsWith(origin + ':') ? origin + ':' + requestId : requestId
     await ctx.sessionController.prompt({
-      requestId,
+      requestId: id,
       sessionId,
-      mode: steer ? 'steer' : 'queue',
+      mode,
       content,
     }, AbortSignal.timeout(30_000))
   }
@@ -886,7 +892,7 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
     images: input.images,
     files: input.files,
     requests: input.requests,
-    steer: input.steer,
+    steer: sendMode('group', isRunning(input.sessionId), 'auto') === 'steer',
     askedBy: input.askedBy,
     resumed: input.resumed,
   }, { queueInOutbox: true })
@@ -931,7 +937,7 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
     sendReply,
     sendGroupTurn,
     sendNotice,
-    sendUser,
+    sendMessage,
     resend,
     attachLong,
     fileText,
@@ -952,7 +958,7 @@ export function install(rt: Record<string, any>): void {
     sessionOfRoom: room => rt.sessionOfRoom(room),
     pastOwnerOf: sessionId => rt.pastOwners?.get(sessionId),
     own: (obj, key) => rt.own(obj, key),
-    isRunning: sessionId => rt.live?.get(sessionId)?.turn !== undefined,
+    isRunning: sessionId => rt.live?.get(sessionId)?.turn !== undefined || rt.hasSubagents?.(sessionId) === true,
     hideBotUnusedTools: agent => rt.hideBotUnusedTools(agent),
     ensureCapabilities: sessionId => rt.ensureCapabilities(sessionId),
     eventsBackwards: (sessionId, signal) => rt.eventsBackwards(sessionId, signal),
@@ -967,6 +973,12 @@ export function install(rt: Record<string, any>): void {
   })
   Object.assign(rt, {
     dispatch,
+    sendMessage: (input: SendMessage) => input.rootSeq === undefined
+      ? dispatch.sendMessage(input)
+      : rt.sendGroupThread(input.sessionId, input.rootSeq, (input.content.find(block => (block as any)?.type === 'text') as { text?: string } | undefined)?.text, { mentions: input.mentions, origin: input.origin, requestId: input.requestId }),
+    stopTurn: ({ botId, roomId, rootSeq }) => botId !== undefined
+      ? rt.stopChat(botId)
+      : rootSeq === undefined ? rt.stopRoomWork(roomId) : rt.stopRoomRound(roomId, rootSeq),
     resolveAgent: dispatch.resolveAgent,
     exchangeText: dispatch.exchangeText,
     attachLong: dispatch.attachLong,

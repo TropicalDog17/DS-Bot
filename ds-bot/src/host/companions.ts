@@ -116,7 +116,7 @@ export function notesService(rt) {
       const note = cardNote ? prefix + body : body
       const message = where === 'group' ? `@${bot.name} ${note}` : [seed, note].filter(Boolean).join('\n\n')
       const requestId = typeof given === 'string' && given !== '' ? given : randomUUID()
-      await rt.dispatch.sendUser({ sessionId, content: [{ type: 'text', text: message }], requestId, ...(where === 'card' ? { steer: true } : {}) })
+      await rt.sendMessage({ sessionId, content: [{ type: 'text', text: message }], requestId })
       return { sessionId, where: where === 'own' ? 'chat' : where, requestId }
     },
     // { botId, cardId, title?, text } -> { sessionId, requestId } | { error }. Opens the
@@ -133,7 +133,7 @@ export function notesService(rt) {
       const sessionId = await open(botId, cardId, title, roomId, mayOpen)
       if (sessionId === undefined || !mayOpen()) return { error: 'Card threads are not available.' }
       const requestId = randomUUID()
-      await rt.dispatch.sendUser({ sessionId, content: [{ type: 'text', text: brief }], requestId })
+      await rt.sendMessage({ sessionId, content: [{ type: 'text', text: brief }], requestId })
       return { sessionId, requestId }
     },
     // { botId, cardId } -> the Session of the card's open thread, or undefined.

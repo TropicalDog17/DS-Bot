@@ -793,7 +793,7 @@ export function install(rt) {
       signal.addEventListener('abort', () => finish(null), { once: true })
     })
     try {
-      await rt.dispatch.sendGroupTurn({ toId: member.id, sessionId, roomId: room.id, exchangeId, note, text, images, files, requests, steer: busy, ...(by ? { askedBy: by } : {}) })
+      await rt.dispatch.sendGroupTurn({ toId: member.id, sessionId, roomId: room.id, exchangeId, note, text, images, files, requests, ...(by ? { askedBy: by } : {}) })
       if (round.threadId !== undefined) {
         room.threadSeen ??= {}
         room.threadSeen[round.threadId] ??= {}

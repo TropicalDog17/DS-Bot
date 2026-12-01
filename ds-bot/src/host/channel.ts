@@ -352,14 +352,14 @@ export function install(rt) {
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
           const rootSeq = Number(body.rootSeq)
           if (room === undefined || !Number.isInteger(rootSeq)) return fail('Unknown thread', 'bot/not-found')
-          return ok(await rt.sendGroupThread(room.id, rootSeq, body.text, { mentions: body.mentions }))
+          return ok(await rt.sendMessage({ sessionId: room.id, rootSeq, content: [{ type: 'text', text: body.text }], mentions: body.mentions, origin: phone ? 'phone' : 'web' }))
         }
         case 'group-thread-stop': {
           await rt.load()
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
           const rootSeq = Number(body.rootSeq)
           if (room === undefined || !Number.isInteger(rootSeq)) return fail('Unknown thread', 'bot/not-found')
-          return ok({ stopped: rt.stopRoomRound(room.id, rootSeq) })
+          return ok({ stopped: await rt.stopTurn({ roomId: room.id, rootSeq }) })
         }
         case 'create-bot': {
           await rt.bootstrap()
@@ -480,10 +480,10 @@ export function install(rt) {
         case 'stop-member-work':
           return ok(await rt.stopMemberWork(String(body.roomId ?? ''), String(body.botId ?? '')))
         case 'stop-room-work':
-          return ok(await rt.stopRoomWork(String(body.roomId ?? '')))
+          return ok(await rt.stopTurn({ roomId: String(body.roomId ?? '') }))
 
         case 'stop-chat':
-          return ok(await rt.stopChat(String(body.botId ?? '')))
+          return ok(await rt.stopTurn({ botId: String(body.botId ?? '') }))
         case 'dismiss-question':
           await rt.load()
           if (rt.own(state.questions, body.sessionId) !== undefined) {
@@ -628,7 +628,9 @@ export function install(rt) {
           const images = ids.map(id => staged.get(id))
           if (images.some(entry => entry === undefined)) return fail('A photo did not arrive. Send it again.', 'bot/stale')
           await rt.load()
-          await rt.dispatch.sendUser({
+          await rt.sendMessage({
+            origin: phone ? 'phone' : 'web',
+            intent: body.intent === 'queue' || body.intent === 'steer' ? body.intent : 'auto',
             sessionId: body.sessionId,
             content: [
               ...(text === '' ? [] : [{ type: 'text', text }]),

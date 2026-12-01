@@ -50,6 +50,7 @@ export function install(rt) {
 
   const callBot = async (params, signal) => {
     const endpoint = String(params?.endpoint ?? '')
+    if (params?.api !== rt.apiVersion) return { ok: false, error: { code: 'bot/refused', message: 'Update DS Bot on the phone to use this computer.', details: {} } }
     if (endpoint.startsWith('phone-')) return { ok: false, error: { code: 'bot/refused', message: 'Phones are paired and removed on the computer', details: {} } }
     const wanted = params?.state !== null && typeof params?.state === 'object' && !Array.isArray(params.state) ? params.state : undefined
     const before = rt.state.revision
