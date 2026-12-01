@@ -51,7 +51,7 @@ const NOTICE_TEXT_MAX = 300
 const ROOM_PAGE = 60
 const ROOM_SIGNAL_MS = 150
 const LIVE_SIGNAL_MS = 50
-const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'board', 'secret', 'failed', 'missed', 'lookup', 'resumed', 'cut'])
+const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'failed', 'missed', 'lookup', 'resumed', 'cut'])
 const POST_HEADER = /^\[Group post from [^\r\n]*\]\r?\n/
 
 const flat = text => String(text ?? '').replace(/\s+/g, ' ').trim()
@@ -173,29 +173,6 @@ export function install(rt) {
     roomTimers.set(roomId, timer)
   }
 
-  rt.roomLineAdded = (room, line) => {
-    roomChanged(room.id)
-    if (line.botId === undefined || line.who === 'User') return
-    const base = { roomId: room.id, title: room.name }
-    if (line.kind === undefined) botNotice(line.botId, { kind: 'group', ...base, text: line.text })
-    else if (line.kind === 'done') botNotice(line.botId, { kind: 'done', ...base, text: '' })
-  }
-
-  ctx.on('session/event', (session, event) => {
-    const id = session?.id
-    if (id === undefined) return
-    const room = rt.roomOf(id)
-    if (room !== undefined) {
-      if (event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'user/message') roomChanged(room.id)
-      return
-    }
-    if (event.type !== 'assistant/message') return
-    const botId = rt.chatOwners.get(id)
-    if (botId === undefined || (state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
-    const text = textOf(event.data?.message?.content)
-    if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
-  })
-
   let liveTimer
   const liveChanged = () => {
     if (liveTimer !== undefined) return
@@ -216,7 +193,24 @@ export function install(rt) {
     offHolds?.()
   }, 'ds-bot: mobile room signals')
 
-  rt.mobileNotice = botNotice
+  rt.attachMobileFeed = () => rt.feedTap((event, data) => {
+    if (event === 'card.open' && data.push?.includes('phone')) {
+      const { kind, key, id, sessionId, roomId, botId, card } = data
+      botNotice(botId, { kind, key, cardId: card.cardId ?? id, sessionId, roomId, title: rt.roomOf(roomId)?.name, text: card.question ?? card.title ?? card.tool ?? card.text })
+    }
+    if (event === 'reply' && data.push.includes('phone')) {
+      botNotice(data.botId, { kind: 'message', sessionId: data.sessionId, text: data.text })
+    }
+    if (event === 'turn.state' && data.roomId !== undefined) roomChanged(data.roomId)
+    if (event === 'room.line' || event === 'thread.line') {
+      roomChanged(data.roomId)
+      const { line, roomId, threadId } = data
+      if (threadId !== undefined || line.botId === undefined || !data.push.includes('phone')) return
+      const title = rt.roomOf(roomId)?.name
+      if (line.kind === undefined) botNotice(line.botId, { kind: 'group', roomId, title, text: line.text })
+      else if (line.kind === 'done') botNotice(line.botId, { kind: 'done', roomId, title, text: '' })
+    }
+  })
   rt.apiVersion = API_VERSION
   rt.noticeCursor = () => ({ boot, seq })
 

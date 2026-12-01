@@ -190,6 +190,7 @@ test('a group round logs notices a returning client reads back, and the feed say
   assert.equal(hello.data.api, API_VERSION)
   assert.equal(hello.data.boot, boot)
 
+  rt.state.prefs.pushSurface = 'phone'
   sent.length = 0
   for (const def of rt.teamTools) ctx.tools.register(def)
   history[room.id] = [user(1, 'Start'), relayCall(2, 'call-1')]
@@ -212,6 +213,7 @@ test('a group round logs notices a returning client reads back, and the feed say
   assert.equal(done.running, false)
   assert.equal(done.cursor, null)
 
+  await rt.save()
   const caught = (await call('notices', { boot, since: 0 })).value
   assert.equal(caught.reset, false)
   const groupNotices = caught.notices.filter(notice => notice.kind === 'group')
@@ -235,6 +237,7 @@ test('a Bot\'s own chat message and its question card are notices; a hidden Bot-
   const { boot, seq } = (await call('hello', {})).value
   const chat = rt.chatOf(writer.id)
   await emit(chat, { type: 'assistant/message', data: { turn: 3, message: { content: [{ type: 'text', text: `Report:\n\n${'x'.repeat(400)}` }] } } })
+  await emit(chat, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
   rt.state.exchangeTurns[chat] = [4]
   await emit(chat, { type: 'assistant/message', data: { turn: 4, message: { content: [{ type: 'text', text: 'to another Bot' }] } } })
   for (const def of rt.teamTools) ctx.tools.register(def)
@@ -488,7 +491,8 @@ test('room-chat reads the current part after a group chat moves to a fresh part,
   const next = reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal })))
   assert.equal((await next()).event, 'hello')
   await emit('s-room-2', user(2, 'Another message in part 2', 40))
-  const event = await next()
+  let event
+  for (let i = 0; i < 12 && event?.event !== 'room'; i += 1) event = await next()
   assert.deepEqual(event, { event: 'room', data: { roomId: room.id } })
 })
 

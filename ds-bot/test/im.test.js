@@ -1973,6 +1973,7 @@ test('questions, approvals, secrets and views without an IM origin forward to th
   const one = s.rt.state.im.connections[conn.id]
   one.paired.push({ id: 'u1', name: 'U1', at: 1 })
   one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  s.rt.state.prefs.pushSurface = 'telegram'
   await s.rt.save()
   await s.flush()
   s.fake.sent.length = 0
@@ -2019,6 +2020,7 @@ test('board ask push sends inline buttons and pressing one records the choice on
   const one = s.rt.state.im.connections[conn.id]
   one.paired.push({ id: 'u1', name: 'U1', at: 1 })
   one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  s.rt.state.prefs.pushSurface = 'telegram'
   await s.rt.save()
   await s.flush()
   s.fake.sent.length = 0

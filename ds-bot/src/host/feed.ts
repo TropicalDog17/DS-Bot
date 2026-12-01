@@ -41,11 +41,7 @@ export function install(rt) {
   rt.publishFeed = (event, data) => {
     if (listening()) publish(event, data)
   }
-  rt.feedTap((event, data) => {
-    if (event !== 'card.open' || data.botId === undefined) return
-    const { kind, key, id, sessionId, roomId, botId, card } = data
-    rt.mobileNotice(botId, { kind, key, cardId: card.cardId ?? id, sessionId, roomId, title: rt.roomOf(roomId)?.name, text: card.question ?? card.title ?? card.tool ?? card.text })
-  })
+  const offMobile = rt.attachMobileFeed()
 
   let liveTimer
   const live = () => {
@@ -125,6 +121,7 @@ export function install(rt) {
       clearInterval(keepalive)
       clearTimeout(liveTimer)
       offSaved()
+      offMobile()
       for (const controller of clients) leave(controller)
     }
   }, 'ds-bot: live feed')

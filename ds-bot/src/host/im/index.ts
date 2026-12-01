@@ -1068,7 +1068,7 @@ ${card.title}` : ''}`)
       if (!key.startsWith('l:') && !keys.has(key)) await settleCard(conn.id, key, text('answered'))
     }
     await settledEdits(conn)
-    for (const entry of open) await sendOpenCard(conn, entry)
+    for (const entry of open) if (rt.pushSurfaces(entry.kind, entry).includes('im')) await sendOpenCard(conn, entry)
     await reconcileLearning(conn, data)
     await settledEdits(conn)
   }
@@ -1081,12 +1081,6 @@ ${card.title}` : ''}`)
       conn.account = next.account
       void rt.save().catch(() => {})
     }
-  }
-
-  const busyOf = (target) => {
-    if (target?.botId !== undefined) return rt.live.get(rt.chatOf(target.botId))?.turn !== undefined
-    if (target?.roomId !== undefined) return (rt.roomWorkView?.()[target.roomId] ?? []).length > 0
-    return false
   }
 
   const start = async (conn) => {
@@ -1126,13 +1120,13 @@ ${card.title}` : ''}`)
       outbox.ready(conn.id, token, handle)
       if (typeof runner.handle?.typing === 'function') {
         runner.typing = setInterval(() => {
-          const current = fresh(conn.id) ?? conn
-          for (const { chatKey, chat, target } of targetsOf(current)) {
-            if (target === undefined || !busyOf(target)) continue
-            const home = isForum(chat) ? knownTopics(current, chatKey)?.home : undefined
-            if (isForum(chat) && home === undefined) continue
-            const key = home === undefined ? chat.key ?? chatKey : topicKey(chatKey, home)
-            void runner.handle.typing({ key, kind: chat.kind, title: chat.title }).catch?.(() => {})
+          for (const entry of rt.deliveryActive()) {
+            const route = destinationOf(entry)
+            if (route?.conn.id !== conn.id) continue
+            void placeOf(conn, route.chatKey, entry.sessionId).then(key => {
+              if (runners.get(conn.id) !== runner) return
+              return runner.handle.typing({ key, kind: route.chat.kind, title: route.chat.title })
+            }).catch(() => {})
           }
         }, TYPING_MS)
         runner.typing.unref?.()
@@ -1418,44 +1412,42 @@ ${card.title}` : ''}`)
     sessionLanes.set(sessionId, next)
     void next.then(() => { if (sessionLanes.get(sessionId) === next) sessionLanes.delete(sessionId) })
   }
-  ctx.on('session/event', (session, event) => {
-    origin.onEvent(session.id, event)
-    const botId = rt.chatOwners.get(session.id)
-    if (botId === undefined) return
-    const reply = origin.deliveryOf(session.id)
-    if (reply === undefined) return
-    const cardId = rt.cardOfSession?.(session.id)
-    const items = rt.displayItems(session.id, [event]).filter(item => item.kind === 'bot' || item.kind === 'view')
-    const files = event.type === 'deliverables/presented' && Array.isArray(event.data?.files)
-      ? event.data.files.filter(file => typeof file?.path === 'string')
-      : []
-    if (items.length === 0 && files.length === 0) return
-    const send = (chatKey) => {
-      const card = cardId === undefined ? '' : `${rt.botOf(botId)?.name ?? '?'} · ${cardLabel(cardId)}`
-      const label = card === '' ? '' : `**${card}**: `
-      const chat = { key: chatKey, kind: reply.chat.kind, title: reply.chat.title }
-      for (const item of items) {
-        const body = label + (item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? ''))
-        enqueue(reply.conn, chatKey, { chat, text: body, canSend: (reply as any).canSend })
-      }
-      for (const file of files) {
-        enqueue(reply.conn, chatKey, { chat, canSend: (reply as any).canSend, file: { path: file.path, label, ...(card === '' ? {} : { caption: card }) } })
+  const destinationOf = (entry) => {
+    const direct = origin.deliveryOf(entry.sessionId)
+    if (direct !== undefined) return direct
+    if (state.prefs?.pushSurface !== 'telegram') return undefined
+    for (const conn of Object.values(connections())) {
+      if (!runners.has(conn.id)) continue
+      for (const { chatKey, chat, target } of targetsOf(conn)) {
+        if (target === undefined || (entry.roomId === undefined ? target.botId !== entry.botId : target.roomId !== entry.roomId)) continue
+        const home = isForum(chat) ? knownTopics(conn, chatKey)?.home : undefined
+        return { conn, chat, chatKey: home === undefined ? chatKey : topicKey(chatKey, home) }
       }
     }
-    if (cardId === undefined || !isForum(reply.chat)) {
-      send(reply.chatKey)
-      return
-    }
-    inLane(session.id, async () => send(await placeOf(reply.conn, reply.chatKey, session.id)))
-  })
+  }
+  ctx.on('session/event', (session, event) => origin.onEvent(session.id, event))
 
-  rt.onRoomLine((room, line) => {
-    if (line.botId === undefined || line.kind !== undefined || typeof line.text !== 'string' || line.text.trim() === '') return
-    const reply = origin.deliveryOf(room.sessionId ?? room.id)
+  const stopWatchingDelivery = rt.feedTap((event, entry) => {
+    if (event !== 'step' && event !== 'reply' && event !== 'room.line' && event !== 'thread.line') return
+    if (!entry.push.includes('im')) return
+    const reply = destinationOf(entry)
     if (reply === undefined) return
-    const body = `**${line.who}**: ${line.text}`
-    const chat = { key: reply.chatKey, kind: reply.chat.kind, title: reply.chat.title }
-    enqueue(reply.conn, reply.chatKey, { chat, text: body, canSend: (reply as any).canSend })
+    const sendAt = (chatKey) => {
+      const chat = { key: chatKey, kind: reply.chat.kind, title: reply.chat.title }
+      const send = (job) => enqueue(reply.conn, chatKey, { chat, canSend: (reply as any).canSend, ...job })
+      if (entry.line !== undefined) {
+        const { line } = entry
+        if (line.botId !== undefined && line.kind === undefined && typeof line.text === 'string' && line.text.trim() !== '') send({ text: `**${line.who}**: ${line.text}` })
+        return
+      }
+      const card = entry.cardId === undefined ? '' : `${rt.botOf(entry.botId)?.name ?? '?'} · ${cardLabel(entry.cardId)}`
+      const label = card === '' ? '' : `**${card}**: `
+      if (entry.text) send({ text: label + entry.text })
+      for (const item of entry.items ?? []) send({ text: label + (viewCardText({ title: item.title, view: item.view }) || item.title || '') })
+      for (const file of entry.files ?? []) send({ file: { path: file.path, label, ...(card === '' ? {} : { caption: card }) } })
+    }
+    if (entry.cardId === undefined || !isForum(reply.chat)) sendAt(reply.chatKey)
+    else inLane(entry.sessionId, async () => sendAt(await placeOf(reply.conn, reply.chatKey, entry.sessionId)))
   })
 
   let cardEvents = Promise.resolve()
@@ -1465,7 +1457,7 @@ ${card.title}` : ''}`)
       for (const conn of Object.values(connections())) {
         if (!runners.has(conn.id)) continue
         if (event === 'learning.changed') await cardsOf(conn.id).then(data => reconcileLearning(conn, data)).then(() => settledEdits(conn))
-        else if (event === 'card.open') await sendOpenCard(conn, entry)
+        else if (event === 'card.open') { if (entry.push?.includes('im')) await sendOpenCard(conn, entry) }
         else {
           const picked = entry.kind === 'approval' && (entry.picked === 'allow' || entry.picked === 'reject') ? text(entry.picked) : entry.picked
           await settleCard(conn.id, entry.key, picked ?? text('answered'))
@@ -1493,6 +1485,7 @@ ${card.title}` : ''}`)
       clearInterval(interval)
       stopWatchingSessions?.()
       stopWatchingCards()
+      stopWatchingDelivery()
       origin.clear()
       return Promise.all([...runners.keys()].map(stop)).then(async () => {
         for (const held of runtimes.values()) if (held.timer !== undefined) clearTimeout(held.timer)
@@ -1507,5 +1500,5 @@ ${card.title}` : ''}`)
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView: origin.viaView, imEndpoint, imPush, replyOrigin: origin })
+  Object.assign(rt, { imView, imStatusView, imViaView: origin.viaView, imEndpoint, imPush, replyOrigin: origin, hasReplyOrigin: id => id !== undefined && origin.deliveryOf(id) !== undefined })
 }

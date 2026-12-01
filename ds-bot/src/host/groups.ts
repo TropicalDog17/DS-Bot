@@ -237,7 +237,7 @@ export function install(rt) {
     room.seq += 1
     const record = { ...line, seq: room.seq, time: line.time ?? Date.now() }
     rt.ledger.append(bookOf(room.id), record)
-    rt.roomLineAdded?.(room, record)
+    rt.roomDelivery?.(room, record)
     if (Number.isInteger(record.threadId)) {
       const cached = threadSummaryCache.get(room.id)
       if (cached !== undefined) trackThreadSummary(cached, record)

@@ -420,7 +420,9 @@ export function install(rt) {
         ensureLock()
         await replaceFile(temp, statePath, ensureLock)
         seen = stamp()
-        for (const { event, data } of batch) rt.publishFeed?.(event, { ...data, revision })
+        for (const { event, data } of batch) rt.publishFeed?.(event, {
+          ...data, revision, ...(event === 'card.open' ? { push: rt.pushSurfaces?.(data.kind, data) ?? [] } : {}),
+        })
         rt.capabilitiesStateSaved?.()
         for (const listener of savedListeners) {
           try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }

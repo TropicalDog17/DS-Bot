@@ -209,6 +209,8 @@ export function install(rt) {
       if (body.enterToSend === false) state.prefs.enterToSend = false
       else if (body.enterToSend === true || body.enterToSend === null) delete state.prefs.enterToSend
     }
+    if (body.pushSurface === 'last') delete state.prefs.pushSurface
+    else if (body.pushSurface === 'phone' || body.pushSurface === 'telegram') state.prefs.pushSurface = body.pushSurface
     if (body.memoryAutoRecall !== undefined) {
       if (body.memoryAutoRecall === false) state.prefs.memoryAutoRecall = false
       else delete state.prefs.memoryAutoRecall
