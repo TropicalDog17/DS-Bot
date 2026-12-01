@@ -1,5 +1,6 @@
 import { Platform } from 'react-native'
 import { RelayTransport, RpcClient, SecureTransport } from '../../link/src/index.ts'
+import { API_VERSION } from './api-version.ts'
 import type { PhoneIdentity, SavedComputer } from './store.ts'
 import type { ConnectorsView } from './team/connectors.ts'
 
@@ -162,8 +163,6 @@ export async function openLink(computer: SavedComputer, identity: PhoneIdentity,
   await client.connect()
   return client
 }
-
-export const API_VERSION = 2
 
 /** Calls one DS Bot endpoint on the computer, the same one its window calls. */
 export async function callBot<T>(client: RpcClient, endpoint: string, payload: unknown = {}, signal?: AbortSignal): Promise<T> {
