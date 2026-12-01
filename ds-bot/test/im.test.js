@@ -72,15 +72,17 @@ const gm = (s, senderId, text, { mentioned = true, chat = { key: 'g1', kind: 'gr
   chat, sender: { id: senderId, name: `User ${senderId}` }, text, mentioned, ...extra,
 })
 
-async function waitForSend(s, matches) {
+async function waitFor(read, message) {
   const deadline = performance.now() + 2000
   for (;;) {
-    const entry = s.fake.sent.find(matches)
+    const entry = read()
     if (entry !== undefined) return entry
-    assert.ok(performance.now() < deadline, 'Expected IM send did not arrive')
+    assert.ok(performance.now() < deadline, message)
     await delay(5)
   }
 }
+
+const waitForSend = (s, matches) => waitFor(() => s.fake.sent.find(matches), 'Expected IM send did not arrive')
 
 test('two concurrent syncs start exactly one adapter', async (t) => {
   const s = await start()
@@ -113,6 +115,63 @@ test('typing carries the chat key, not the chat record', async (t) => {
   await s.flush()
   assert.ok(s.fake.typed.length > 0, 'typing is sent while the turn runs')
   assert.deepEqual(s.fake.typed[0], { key: 'dm-u1', kind: 'direct', title: 'u1' })
+})
+
+test('Always phone keeps direct replies, questions, and room replies in their Telegram chat', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops', target: { roomId: 'r1' } }
+  s.rt.state.prefs.pushSurface = 'phone'
+  await s.rt.save()
+  const cursor = s.rt.noticeCursor()
+  await dm(s, 'u1', 'Check this from Telegram')
+  s.imTurn('a')
+  s.rt.openCard('question', 'a', { id: 'approve', question: 'Ship it?', options: [{ label: 'Yes' }] })
+  await s.rt.save()
+  const question = await waitForSend(s, entry => entry.buttons?.[0]?.data === 'q:approve:0')
+  assert.equal(question.chat.key, 'dm-u1')
+
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Direct reply' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await gm(s, 'u1', 'Check the room too')
+  s.imTurn('r1')
+  s.rt.openCard('question', 'gb', { id: 'room-question', roomId: 'r1', botId: 'b', question: 'Ask the room?', options: [{ label: 'Yes' }] })
+  await s.rt.save()
+  const roomQuestion = await waitForSend(s, entry => entry.buttons?.[0]?.data === 'q:room-question:0')
+  assert.equal(roomQuestion.chat.key, 'g1')
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: 'Room reply' })
+  assert.equal((await waitForSend(s, entry => entry.text === 'Direct reply')).chat.key, 'dm-u1')
+  assert.equal((await waitForSend(s, entry => entry.text === '**Writer**: Room reply')).chat.key, 'g1')
+  const { notices } = await s.rt.mobileEndpoint('notices', { boot: cursor.boot, since: cursor.seq })
+  assert.deepEqual(notices.map(notice => notice.text).sort(), [
+    'Ask the room?', 'Direct reply', 'Room reply', 'Ship it?',
+  ])
+})
+
+test('last used delivers each completed reply once across Telegram and phone', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedConn(s)
+  const completed = []
+  t.after(s.rt.feedTap((event, data) => { if (event === 'reply') completed.push(data.text) }))
+  const cursor = s.rt.noticeCursor()
+  await dm(s, 'u1', 'Ask on Telegram')
+  s.imTurn('a')
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Telegram answer' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await waitFor(() => completed.find(text => text === 'Telegram answer'), 'Telegram reply did not complete')
+  await waitForSend(s, entry => entry.text === 'Telegram answer')
+
+  await s.rt.sendMessage({ sessionId: 'a', content: [{ type: 'text', text: 'Ask on the phone' }], requestId: 'phone:request', origin: 'phone' })
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Phone answer' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await waitFor(() => completed.find(text => text === 'Phone answer'), 'Phone reply did not complete')
+  const { notices } = await s.rt.mobileEndpoint('notices', { boot: cursor.boot, since: cursor.seq })
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Telegram answer']])
+  assert.deepEqual(notices.map(notice => [notice.kind, notice.text]), [['message', 'Phone answer']])
 })
 
 test('im-update applies only the fields it is given and keeps the rest', async (t) => {
@@ -1031,7 +1090,7 @@ test('reply origin: a stale card answered in a race does not claim the chat for 
   assert.equal(s.fake.sent.length, stale, 'the stale answer did not claim the chat')
 })
 
-test('mixed IM chats cannot reclaim the same turn, and the next turn starts clean', async t => {
+test('conflicting IM chats receive no shared answer, and the next turn starts clean', async t => {
   const s = await start()
   t.after(s.stop)
   const { conn } = await pairedConn(s)
@@ -1039,8 +1098,6 @@ test('mixed IM chats cannot reclaim the same turn, and the next turn starts clea
   await dm(s, 'u1', 'first')
   s.imTurn('a')
   await dm(s, 'u2', 'second')
-  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
-  await dm(s, 'u1', 'third')
   s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
   s.fake.sent.length = 0
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'mixed' }] } })
@@ -1051,6 +1108,22 @@ test('mixed IM chats cannot reclaim the same turn, and the next turn starts clea
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'clean' }] } })
   await s.flush()
   assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['dm-u1', 'clean']])
+})
+
+test('a fresh Telegram steer reclaims its chat after web input in the same turn', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedConn(s)
+  await dm(s, 'u1', 'First Telegram request')
+  s.imTurn('a')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: 'web:steer' } })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Web response' }] } })
+  await dm(s, 'u1', 'Telegram steer')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Telegram response' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await waitForSend(s, entry => entry.text === 'Telegram response')
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Telegram response']])
 })
 
 test('a Web question answer cannot inherit a previous IM destination', async t => {
@@ -2157,6 +2230,17 @@ async function forumStart(t) {
   return { s, conn }
 }
 
+test('Telegram typing goes to the topic that opened the turn', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const { s } = await forumStart(t)
+  await gm(s, 'u1', '/start', { chat: FORUM })
+  await gm(s, 'u1', 'Check this here', { chat: inTopic(9558) })
+  s.imTurn('a')
+  t.mock.timers.tick(4000)
+  await waitFor(() => s.fake.typed[0], 'Expected Telegram typing did not arrive')
+  assert.deepEqual(s.fake.typed.map(entry => entry.key), ['-100#9558'])
+})
+
 test('a forum group binds to the account\'s Bot and talks in a home topic of its own', async (t) => {
   const { s, conn } = await forumStart(t)
   await gm(s, 'u1', '/start', { chat: FORUM })
@@ -2205,7 +2289,8 @@ test('board pushes go to one forum topic per project instead of the direct chat'
   assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text], ['a', '[Written in the chat\'s topic for project IAM] how is IAM going?'])
 })
 
-test('a card thread answering a forum message speaks in its project\'s topic, labelled with the card', async (t) => {
+test('a card thread types and replies in its project\'s topic, labelled with the card', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
   const { s } = await forumStart(t)
   await gm(s, 'u1', '/start', { chat: FORUM })
   await s.flush()
@@ -2214,15 +2299,17 @@ test('a card thread answering a forum message speaks in its project\'s topic, la
   await s.flush()
   const pushed = s.fake.sent.length
   s.rt.cardNote = async () => false
-  s.rt.cardSession = (botId, cardId) => (botId === 'b' && cardId === 'c_1' ? 'ct-1' : undefined)
-  s.rt.cardOfSession = sessionId => (sessionId === 'ct-1' ? 'c_1' : undefined)
-  s.rt.chatOwners.set('ct-1', 'b')
-  await gm(s, 'u1', 'go ahead', { chat: inTopic(101), mentioned: false, replyTo: pushed })
+  s.rt.state.bots.b.openParts = [{ sessionId: 'ct-1', card: 'c_1', segments: [] }]
+  await s.rt.save()
+  await gm(s, 'u1', 'go ahead', { chat: inTopic(100), mentioned: false, replyTo: pushed })
   assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text], ['ct-1', 'go ahead'])
   s.imTurn('ct-1')
+  t.mock.timers.tick(4000)
+  await waitFor(() => s.fake.typed[0], 'Expected Telegram card typing did not arrive')
+  assert.deepEqual(s.fake.typed.map(entry => entry.key), ['-100#101'])
   s.emitEvent('ct-1', 'assistant/message', { message: { content: [{ type: 'text', text: 'on it' }] } })
-  await s.flush()
-  assert.deepEqual([s.fake.sent.at(-1).chat.key, s.fake.sent.at(-1).text], ['-100#101', '**Writer · IAM-7**: on it'])
+  const reply = await waitForSend(s, entry => entry.text === '**Writer · IAM-7**: on it')
+  assert.equal(reply.chat.key, '-100#101')
 })
 
 test('a deleted topic is forgotten and the next line makes a new one', async (t) => {
@@ -2256,6 +2343,8 @@ test('Telegram sends group replies under the root and accepts a reply to any cha
   s.rt.sendMessage = async command => { accepted.push(command) }
   await gm(s, 'u1', 'Yes', { replyTo: rootMessage, mentioned: false, messageId: 100 })
   assert.deepEqual([accepted[0]?.sessionId, accepted[0]?.rootSeq], ['r1', root.seq])
+  s.rt.state.prefs.pushSurface = 'phone'
+  await s.rt.save()
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Shipping now', threadId: root.seq })
   await waitForSend(s, entry => entry.text === '**Writer**: Shipping now')
   const childMessage = s.fake.sent.length

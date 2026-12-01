@@ -87,7 +87,7 @@ export function install(rt) {
     void rt.save().catch(() => {})
     emit('open', { ...entry, answerable: true })
     noticeOpened(entry)
-    const settle = (outcome, picked) => {
+    const settle = (outcome, picked?: string) => {
       if (!pending.has(id)) return false
       pending.delete(id)
       noticeSettled(id)
@@ -104,7 +104,7 @@ export function install(rt) {
       const linked = new AbortController()
       request.signal = linked.signal
       return new Promise((resolve, reject) => {
-        const complete = (outcome, picked) => {
+        const complete = (outcome, picked?: string) => {
           if (!settle(outcome, picked)) return
           resolve(outcome)
           linked.abort()

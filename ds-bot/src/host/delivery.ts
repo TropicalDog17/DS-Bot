@@ -36,8 +36,11 @@ export function install(rt) {
       conversation: cardId !== undefined ? botId : roomId ?? botId,
     }
   }
-  const routes = (kind, owner, sessionId?) => pushSurfaces(kind, state.prefs?.pushSurface,
-    rt.hasReplyOrigin?.(sessionId) === true ? 'im' : state.surfaceUse?.[owner])
+  const routes = (kind, owner, sessionId?, address?) => {
+    const imOrigin = rt.hasReplyOrigin?.(sessionId, address) === true
+    const push = pushSurfaces(kind, state.prefs?.pushSurface, imOrigin ? 'im' : state.surfaceUse?.[owner])
+    return imOrigin && !push.includes('im') ? ['im', ...push] : push
+  }
   const recordUse = (owner, origin: Surface) => {
     if (owner === undefined || state.surfaceUse?.[owner] === origin) return
     ;(state.surfaceUse ??= {})[owner] = origin
@@ -59,14 +62,18 @@ export function install(rt) {
     })
     writing.set(key, run)
   }
-  rt.pushSurfaces = (kind, entry) => routes(kind, entry.roomId ?? entry.botId, entry.sessionId)
+  rt.pushSurfaces = (kind, entry) => {
+    const room = entry.roomId === undefined ? undefined : rt.roomOf(entry.roomId)
+    const sessionId = room === undefined ? entry.sessionId : rt.sessionOfRoom(room)
+    return routes(kind, entry.roomId ?? entry.botId, sessionId, entry)
+  }
   rt.allowUnboundPush = () => state.prefs?.pushSurface === 'telegram'
   rt.recordSurfaceUse = recordUse
   rt.roomDelivery = (room, line, root, written) => {
     const type = line.threadId !== undefined ? 'thread.line' : 'room.line'
     rt.afterSaveEvent(type, {
       ...place(room.sessionId ?? room.id), roomId: room.id, botId: line.botId, threadId: line.threadId,
-      rootSeq: line.threadId, line, root, push: routes('reply', room.id, room.sessionId ?? room.id),
+      rootSeq: line.threadId, line, root, push: routes('reply', room.id, room.sessionId ?? room.id, { roomId: room.id, threadId: line.threadId }),
     }, written)
     void rt.save().catch(() => {})
   }
@@ -75,7 +82,7 @@ export function install(rt) {
 
   const sendState = (sessionId, status) => {
     const target = place(sessionId)
-    if (target.conversation !== undefined) publish('turn.state', { ...target, status, push: routes('reply', target.conversation, sessionId) })
+    if (target.conversation !== undefined) publish('turn.state', { ...target, status, push: routes('reply', target.conversation, sessionId, target) })
   }
   rt.deliveryActive = () => [...active.keys()].map(place)
   ctx.on('session/event', (session, event) => {

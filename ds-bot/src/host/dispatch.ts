@@ -987,7 +987,7 @@ export function install(rt: Record<string, any>): void {
     sendMessage: (input: SendMessage) => input.rootSeq === undefined
       ? dispatch.sendMessage(input)
       : rt.sendGroupThread(input.sessionId, input.rootSeq, (input.content.find(block => (block as any)?.type === 'text') as { text?: string } | undefined)?.text, { mentions: input.mentions, origin: input.origin, requestId: input.requestId }),
-    stopTurn: ({ botId, roomId, rootSeq }) => botId !== undefined
+    stopTurn: ({ botId, roomId, rootSeq }: { botId?: string; roomId?: string; rootSeq?: number }) => botId !== undefined
       ? rt.stopChat(botId)
       : rootSeq === undefined ? rt.stopRoomWork(roomId) : rt.stopRoomRound(roomId, rootSeq),
     resolveAgent: dispatch.resolveAgent,

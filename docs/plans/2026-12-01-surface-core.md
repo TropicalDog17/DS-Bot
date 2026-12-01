@@ -118,7 +118,7 @@ database.
 | One state write | yes | temp file then rename, saves in order, revision, file lock (unchanged) |
 | Two surfaces answer one card | yes | synchronous check-and-transition, first wins |
 | State and its event | not needed | publish after save; a crash drops the bus and every connection, reconnect takes a snapshot |
-| State and the Bot's turn | no | questions, forms, and Board asks save the answer as `answering` before delivery. Boot retries unfinished delivery and uses the saved answer identity to avoid delivering it twice |
+| State and the Bot's turn | no | questions, forms, and Board asks save the answer as `answering` before delivery. Boot retries unfinished delivery and uses the saved answer identity to avoid delivering it twice. Questions and forms reopen if queueing fails. After queueing, the running host retries persistence without queueing the answer again |
 | State and a DSH approval | no | the approval decision settles the live Harness request. After a restart the request is gone, and Telegram reconciliation clears its stale buttons |
 | State and Telegram | no | at boot the Telegram adapter compares its card → message map with the open cards and edits the leftovers |
 
@@ -132,8 +132,9 @@ database.
 - **D2, who gets the push.** Last used is tracked per Bot for own chats and card threads,
   and per room for group chats and their threads. With no prior surface use, pushes go
   to Phone. The setting offers Last used (default), Always phone, and Always Telegram.
-  Questions and approvals always reach the phone too. One surface pushes a reply and
-  the others update silently.
+  Questions and approvals always reach the phone too. The chat that supplied the input
+  receives its reply. The setting chooses the push, and the router skips it when that
+  would duplicate delivery to the same surface.
 - **D3, threads in Telegram.** A thread is a reply chain under its root message in the
   same chat or topic. A Telegram reply to any message of that chain is sent to the
   thread.

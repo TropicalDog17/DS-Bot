@@ -441,7 +441,8 @@ export function QuestionDock({ sessionId, useRoster, useCards, useHeldCards, act
   const roomQuestions = useRoster(value => {
     const room = value.roomsById?.[sessionId]
     if (room === undefined) return ''
-    return JSON.stringify(Object.values(value.questions ?? {}).filter(card => card.roomId === room.id && card.threadId === undefined))
+    return JSON.stringify(Object.values<{ roomId?: string; threadId?: number }>(value.questions ?? {})
+      .filter(card => card.roomId === room.id && card.threadId === undefined))
   })
   const enterToSend = useRoster(value => sendsOnEnter(value.prefs))
   const drawn = useCards?.(state => state[sessionId]?.[question?.callId] > 0) === true

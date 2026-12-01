@@ -1,8 +1,9 @@
 const EVENTS = ['hello', 'revision', 'live', 'room.line', 'thread.line', 'turn.state', 'card.open', 'card.moved', 'card.closed', 'board.changed', 'learning.changed', 'step', 'reply']
 
 export function surfaceFeed(open = () => new EventSource('api/bot/feed', { withCredentials: true })) {
-  const listeners = new Set()
-  const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener) }
+  type Listener = (event: string, data: any) => void
+  const listeners = new Set<Listener>()
+  const subscribe = (listener: Listener) => { listeners.add(listener); return () => listeners.delete(listener) }
   const start = () => {
     const stream = open()
     for (const event of EVENTS) stream.addEventListener(event, message => {

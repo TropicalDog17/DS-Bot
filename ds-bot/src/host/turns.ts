@@ -836,9 +836,7 @@ export function install(rt) {
           }
           const own = rt.chatOwners.get(id)
           if (own !== undefined) rt.userWrote(own)
-          let dropped = false
           if (rt.closeCardsForSession(id, 'replied')) void rt.save().catch(() => {})
-          if (dropped) void rt.save().catch(() => {})
         }
         break
       }

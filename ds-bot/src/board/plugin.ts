@@ -133,7 +133,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       if (ask === undefined) return { error: 'This card is already closed', code: 'bot/stale' }
       if (!fromReply && !ask.options.includes(answer)) return { error: 'Choose an option on the card', code: 'bot/invalid' }
       const result = board.user.note(data.cards, ask.cardId, answer, { threadId: ask.threadId, answerTo: ask.id })
-      if (result.error === undefined) {
+      if (!('error' in result)) {
         ;(result.card.answeringAsks ??= {})[id] = { id, outcome, answer, requestId: rid, effects: result.effects }
       }
       return result
@@ -482,7 +482,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     return { ok: true, value: result?.value ?? view() }
   }
 
-  async function call(endpoint, payload, origin) {
+  async function call(endpoint, payload, origin = 'web') {
     let result
     try { result = await handle(endpoint, payload, origin) } catch (error) { result = { error: error?.message ?? String(error), code: 'board/failed' } }
     return respond(result)

@@ -212,6 +212,17 @@ test('sendBotRequest enforces idempotency: replay, conflict, concurrent calls, e
   assert.deepEqual(uncertain, { status: 'uncertain' })
 })
 
+test('sendGroupTurn steers a busy member and queues an idle member', async () => {
+  const { dispatch, agentOf, running } = makeFixture()
+  running.add('gb')
+  await dispatch.sendGroupTurn({ toId: 'b', sessionId: 'gb', roomId: 'r1', note: 'Group message', text: 'Busy member' })
+  running.delete('gb')
+  await dispatch.sendGroupTurn({ toId: 'b', sessionId: 'gb', roomId: 'r1', note: 'Group message', text: 'Idle member' })
+  assert.deepEqual(agentOf('gb').calls.map(([mode, message]) => [mode, message.source.role, message.source.roomId]), [
+    ['steer', 'room', 'r1'], ['followup', 'room', 'r1'],
+  ])
+})
+
 test('sendBotRequest coalesces unread inbox requests, forgets prior outbox entry, and preserves ledger on failed merge', async () => {
   const f = makeFixture()
   f.running.add('b')

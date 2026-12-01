@@ -15,6 +15,8 @@ const invalid = message => Object.assign(new Error(message), { code: 'bot/invali
 export function install(rt) {
   const { state, ctx } = rt
   const delivering = new Map<string, Promise<void>>()
+  const retries = new Set<ReturnType<typeof setTimeout>>()
+  let disposed = false
   const rows = kind => state[collection[kind]]
   const describe = (kind: Kind, sessionId, card) => ({
     key: cardKey(kind, card.id), kind, id: card.id, sessionId, card,
@@ -24,9 +26,8 @@ export function install(rt) {
   })
   const emit = (event, entry) => rt.afterSaveEvent(event, entry)
   const openCards = () => [
-    ...(['question', 'view'] as const).flatMap(kind => Object.entries(rows(kind) ?? {})
-      .filter(([, card]: [string, any]) => card.answering === undefined)
-      .map(([sessionId, card]) => describe(kind, sessionId, card))),
+    ...(['question', 'view'] as const).flatMap(kind => Object.entries<any>(rows(kind) ?? {})
+      .map(([sessionId, { answering, ...card }]) => describe(kind, sessionId, card))),
     ...(rt.approvalsView?.() ?? []).map(card => describe('approval', card.sessionId, card)),
     ...Object.entries(state.secretRequests ?? {}).flatMap(([botId, cards]: [string, any]) => cards
       .filter(card => card.status === 'pending').map(card => describe('secret', card.sessionId, { ...card, botId }))),
@@ -39,7 +40,8 @@ export function install(rt) {
   }
   const close = (kind: SavedKind, sessionId, outcome: Outcome, picked?, accepted?) => {
     const card = rt.own(rows(kind), sessionId)
-    if (card === undefined || (card.answering !== undefined && accepted !== card.answering && outcome !== 'removed')) return false
+    if (card === undefined) return false
+    if (accepted !== undefined ? card.answering !== accepted : card.answering !== undefined && outcome !== 'removed') return false
     delete rows(kind)[sessionId]
     if (outcome !== 'answered' && typeof card.callId === 'string') {
       const target = card.callSessionId ?? sessionId
@@ -87,19 +89,69 @@ export function install(rt) {
     return false
   }
 
+  const currentPart = from => rt.dispatch.resolveOwnThread(from) ?? from
+  const heldPart = (kind: SavedKind, from, card) => {
+    const current = currentPart(from)
+    return rt.own(rows(kind), current)?.id === card.id ? current : from
+  }
+
+  function retry(work: () => Promise<void>, delay = 250) {
+    if (disposed) return
+    const timer = setTimeout(() => {
+      retries.delete(timer)
+      void work().catch(error => {
+        rt.warn('ds-bot: card answer retry failed: %s', error)
+        retry(work, Math.min(delay * 2, 30_000))
+      })
+    }, delay)
+    timer.unref?.()
+    retries.add(timer)
+  }
+
+  async function reopen(kind: SavedKind, from, card, accepted) {
+    const held = heldPart(kind, from, card)
+    const heldCard = rt.own(rows(kind), held)
+    if (heldCard?.answering !== accepted) return
+    delete heldCard.answering
+    emit('card.open', describe(kind, held, heldCard))
+    const save = () => rt.save({ required: true })
+    try { await save() } catch (error) {
+      rt.warn('ds-bot: restored card could not be saved: %s', error)
+      retry(save)
+    }
+  }
+
   function deliver(kind: SavedKind, from, card, recovering = false): Promise<void> {
-    const { message, picked } = card.answering
+    const accepted = card.answering
+    const { message, picked } = accepted
     const current = delivering.get(message.id)
     if (current !== undefined) return current
-    const run = (async () => {
-      const sessionId = rt.dispatch.resolveOwnThread(from) ?? from
-      await rt.ensureCapabilities(sessionId)
-      const agent = await rt.resolveAgent(sessionId)
-      if (!recovering || !(await seen(agent, sessionId, message.id, message.source.cardAnswerId))) agent.followup(message)
-      await ctx.sessions.flush(agent.session)
-      const held = rt.own(rows(kind), sessionId)?.id === card.id ? sessionId : from
-      if (close(kind, held, 'answered', picked, card.answering)) await rt.save({ required: true })
-    })().finally(() => delivering.delete(message.id))
+    let session
+    let flushed = false
+    let closed = false
+    const attempt = async () => {
+      if (session === undefined) {
+        if (rt.own(rows(kind), heldPart(kind, from, card))?.answering !== accepted) return
+        const sessionId = currentPart(from)
+        await rt.ensureCapabilities(sessionId)
+        const agent = await rt.resolveAgent(sessionId)
+        const delivered = recovering && await seen(agent, sessionId, message.id, message.source.cardAnswerId)
+        if (rt.own(rows(kind), heldPart(kind, from, card))?.answering !== accepted) return
+        if (!delivered) agent.followup(message)
+        session = agent.session
+      }
+      if (!flushed) {
+        await ctx.sessions.flush(session)
+        flushed = true
+        closed = close(kind, heldPart(kind, from, card), 'answered', picked, accepted)
+      }
+      if (closed) await rt.save({ required: true })
+    }
+    const run = attempt().catch(async error => {
+      if (session !== undefined || recovering) retry(attempt)
+      else await reopen(kind, from, card, accepted)
+      throw error
+    }).finally(() => delivering.delete(message.id))
     delivering.set(message.id, run)
     return run
   }
@@ -129,8 +181,12 @@ export function install(rt) {
       ...reply.source, cardAnswerId: cardKey(kind, card.id), ...(origin === undefined ? {} : { surfaceOrigin: origin }), ...(requestId === undefined ? {} : { rpcId: requestId }),
     } })
     const picked = kind === 'question' ? (answer?.selected?.join(', ') || answer?.custom || reply.text) : answer.action
-    card.answering = { message, picked, origin }
-    await rt.save({ required: true })
+    const accepted = { message, picked, origin }
+    card.answering = accepted
+    try { await rt.save({ required: true }) } catch (error) {
+      await reopen(kind, sessionId, card, accepted)
+      throw error
+    }
     await deliver(kind, sessionId, card)
     return true
   }
@@ -164,5 +220,12 @@ export function install(rt) {
     ])),
     cardEvent: (event, kind: Kind, sessionId, card, fields = {}) => emit(event, { ...describe(kind, sessionId, card), ...fields }),
   })
-  ctx.effect(() => { void recover().catch(error => rt.warn('ds-bot: card recovery failed: %s', error)) }, 'ds-bot: recover card answers')
+  ctx.effect(() => {
+    void recover().catch(error => rt.warn('ds-bot: card recovery failed: %s', error))
+    return () => {
+      disposed = true
+      for (const timer of retries) clearTimeout(timer)
+      retries.clear()
+    }
+  }, 'ds-bot: recover card answers')
 }

@@ -1023,7 +1023,10 @@ export function install(rt) {
 
   const sendOpenCard = async (conn, entry) => {
     const { key, kind, card, botId, sessionId, roomId } = entry
-    if (rt.allowUnboundPush() === true && conn.platform !== 'telegram') return
+    const place = roomId === undefined ? sessionId : (rt.roomOf(roomId)?.sessionId ?? roomId)
+    const thread = threadOrigin(entry)
+    const reply = thread ?? origin.deliveryOf(place)
+    if (rt.allowUnboundPush() === true && conn.platform !== 'telegram' && reply?.conn.id !== conn.id) return
     const bot = rt.botOf(botId)
     if (bot === undefined) return
     const supportsButtons = imPlatform(conn.platform)?.buttons === true
@@ -1034,8 +1037,9 @@ export function install(rt) {
       await sendCard(conn, key, targets, body, buttons, { cardId: card.cardId, botId, options: card.options })
       return
     }
-    const place = roomId === undefined ? sessionId : (rt.roomOf(roomId)?.sessionId ?? roomId)
-    const targets = await cardTargets(conn, place, { allowFallback: kind === 'approval' || rt.chatOwners.has(sessionId) })
+    const targets = thread === undefined
+      ? await cardTargets(conn, place, { allowFallback: kind === 'approval' || rt.chatOwners.has(sessionId) })
+      : thread.conn.id === conn.id ? [thread] : []
     if (targets.length === 0) return
     if (kind === 'question') await sendCard(conn, key, targets, cardText.question(bot.name, card), supportsButtons ? cardButtons.question(card) : undefined)
     if (kind === 'approval') await sendCard(conn, key, targets, cardText.approval(bot.name, card), supportsButtons ? cardButtons.approval(card.id) : undefined)
@@ -1438,13 +1442,19 @@ ${card.title}` : ''}`)
     sessionLanes.set(sessionId, next)
     void next.then(() => { if (sessionLanes.get(sessionId) === next) sessionLanes.delete(sessionId) })
   }
+  const threadOrigin = (entry) => {
+    if (entry?.threadId === undefined) return undefined
+    const route = threadRoutes.get(inRoomThread(entry.roomId, entry.threadId))
+    if (route === undefined) return undefined
+    const conn = connections()[route.conn.id]
+    if (conn !== undefined && runners.has(conn.id) && paired(conn, route.senderId) && bindingOf(conn, route.chatKey) === `room:${entry.roomId}`) return { ...route, conn }
+  }
   const destinationOf = (entry) => {
     const forced = rt.allowUnboundPush() === true
+    const thread = threadOrigin(entry)
+    if (thread !== undefined) return thread
     if (entry.threadId !== undefined) {
       const binding = `room:${entry.roomId}`
-      const route = threadRoutes.get(inRoomThread(entry.roomId, entry.threadId))
-      const conn = route === undefined ? undefined : connections()[route.conn.id]
-      if (conn !== undefined && runners.has(conn.id) && paired(conn, route.senderId) && bindingOf(conn, route.chatKey) === binding) return { ...route, conn }
       for (const [id, runtime] of runtimes) {
         const saved = connections()[id]
         if (saved?.platform !== 'telegram' || !runners.has(id) || (saved.paired ?? []).length === 0) continue
@@ -1453,7 +1463,7 @@ ${card.title}` : ''}`)
       }
     }
     const direct = origin.deliveryOf(entry.sessionId)
-    if (direct !== undefined && (!forced || direct.conn.platform === 'telegram')) return direct
+    if (direct !== undefined) return direct
     if (!forced) return undefined
     for (const conn of Object.values(connections())) {
       if (conn.platform !== 'telegram' || !runners.has(conn.id)) continue
@@ -1604,5 +1614,6 @@ ${card.title}` : ''}`)
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView: origin.viaView, imEndpoint, imPush, replyOrigin: origin, hasReplyOrigin: id => id !== undefined && origin.deliveryOf(id) !== undefined })
+  const hasReplyOrigin = (id, entry?) => threadOrigin(entry) !== undefined || (id !== undefined && origin.deliveryOf(id) !== undefined)
+  Object.assign(rt, { imView, imStatusView, imViaView: origin.viaView, imEndpoint, imPush, replyOrigin: origin, hasReplyOrigin })
 }
