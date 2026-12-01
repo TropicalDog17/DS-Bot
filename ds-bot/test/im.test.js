@@ -801,13 +801,13 @@ test('reply origin: the group line follows the turn that started it', async (t) 
   await s.rt.save()
   const room = s.rt.roomOf('r1')
   s.emitEvent('r1', 'user/message', { source: { kind: 'web' }, content: [{ type: 'text', text: 'from the browser' }] })
-  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'member spoke' })
-  await s.flush()
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'browser reply' })
+  await s.rt.save()
   assert.equal(s.fake.sent.length, 0)
   await gm(s, 'u1', 'hello group')
   s.imTurn('r1')
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'member spoke' })
-  await s.flush()
+  await waitForSend(s, entry => entry.text === '**Writer**: member spoke')
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['g1', '**Writer**: member spoke']])
 })
 
@@ -947,7 +947,7 @@ test('reply origin: a group keeps its chat while members work after the relay tu
     content: [{ type: 'text', text: '[Group post from Writer]\nlate result' }],
   })
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'late result' })
-  await s.flush()
+  await waitForSend(s, entry => entry.text === '**Writer**: late result')
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['g1', '**Writer**: late result']])
 })
 
@@ -963,16 +963,16 @@ test('reply origin: unbinding or rebinding the chat stops a running group turn f
   s.fake.sent.length = 0
   s.emitEvent('r1', 'turn/end', {})
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'first result' })
-  await s.flush()
+  await waitForSend(s, entry => entry.text === '**Writer**: first result')
   assert.deepEqual(s.fake.sent.map(entry => entry.text), ['**Writer**: first result'])
   s.fake.sent.length = 0
   await s.rt.imEndpoint('im-chat', { id: one.id, chatKey: 'g1', target: null })
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'late result' })
-  await s.flush()
+  await s.rt.save()
   assert.equal(s.fake.sent.length, 0, 'an unbound chat gets no late lines')
   await s.rt.imEndpoint('im-chat', { id: one.id, chatKey: 'g1', target: { botId: 'b' } })
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'later result' })
-  await s.flush()
+  await s.rt.save()
   assert.equal(s.fake.sent.length, 0, 'a rebound chat gets no lines from the old target')
 })
 
@@ -993,7 +993,7 @@ test('reply origin: a member result that wakes the group after its relay turn st
     content: [{ type: 'text', text: '[Group post from Writer]\nlast result' }],
   })
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'last result' })
-  await s.flush()
+  await waitForSend(s, entry => entry.text === '**Writer**: last result')
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['g1', '**Writer**: last result']])
 })
 
@@ -1350,7 +1350,7 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   })
   rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'member finished after switch' })
   emitEvent(roomPart2, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  await delay(30)
+  await waitForSend(s, entry => entry.text === '**Writer**: member finished after switch')
   assert.deepEqual(fake.sent.map(job => [job.chat.key, job.text]), [['g1', '**Writer**: member finished after switch']])
 
   fake.sent.length = 0
@@ -1383,7 +1383,7 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   })
   rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'must not leak after web takeover' })
   emitEvent(roomPart3, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  await delay(30)
+  await rt.save()
   assert.deepEqual(fake.sent, [])
 
   rt.state.im.connections[conn.id].chats.g2 = { kind: 'group', title: 'Group Two', target: { roomId: 'r1' }, at: 1 }
@@ -1426,7 +1426,7 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   })
   rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'must not leak to g1 after g2 takeover' })
   emitEvent(roomPart4, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  await delay(30)
+  await rt.save()
   assert.deepEqual(fake.sent.filter(job => job.chat.key === 'g1'), [])
 
   await fake.handlers.onMessage({ chat: { key: 'g1', kind: 'group', title: 'Group One' }, sender: { id: 'u1', name: 'U1' }, text: 'start third group work', mentioned: true })
@@ -1451,7 +1451,7 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   emitEvent(roomPart5, 'user/message', { source: roomHandoff5.source, content: roomHandoff5.content })
   rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'must not leak after pendingReset web takeover' })
   emitEvent(roomPart5, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
-  await delay(30)
+  await rt.save()
   assert.deepEqual(fake.sent, [])
 
   await fake.handlers.onMessage({ chat: { key: 'g1', kind: 'group', title: 'Group One' }, sender: { id: 'u1', name: 'U1' }, text: 'start fourth group work', mentioned: true })
@@ -1478,7 +1478,7 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   emitEvent(roomPart6, 'user/message', { source: roomHandoff6.source, content: roomHandoff6.content })
   rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'must not leak to g1 after pendingReset g2 claim' })
   emitEvent(roomPart6, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
-  await delay(30)
+  await rt.save()
   assert.deepEqual(fake.sent.filter(job => job.chat.key === 'g1'), [])
 })
 
@@ -2248,8 +2248,7 @@ test('Telegram sends group replies under the root and accepts a reply to any cha
   s.imTurn('r1')
   const room = s.rt.roomOf('r1')
   const root = s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Ready?' })
-  await s.rt.save()
-  await s.flush()
+  await waitForSend(s, entry => entry.text === '**Writer**: Ready?')
   const rootMessage = s.fake.sent.length
   assert.equal(s.fake.sent.at(-1).text, '**Writer**: Ready?')
 
@@ -2258,8 +2257,7 @@ test('Telegram sends group replies under the root and accepts a reply to any cha
   await gm(s, 'u1', 'Yes', { replyTo: rootMessage, mentioned: false, messageId: 100 })
   assert.deepEqual([accepted[0]?.sessionId, accepted[0]?.rootSeq], ['r1', root.seq])
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Shipping now', threadId: root.seq })
-  await s.rt.save()
-  await s.flush()
+  await waitForSend(s, entry => entry.text === '**Writer**: Shipping now')
   const childMessage = s.fake.sent.length
   assert.equal(s.fake.sent.at(-1).replyTo, rootMessage)
   await gm(s, 'u1', 'Thanks', { replyTo: childMessage, mentioned: false, messageId: 101 })
