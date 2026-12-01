@@ -14,7 +14,7 @@ export function createReplyOrigin({
   savedCarries, save, warn, botOfSession,
 }) {
   const origins = new Map()
-  const mixed = new Set()
+  const mixed = new Map<string, 'im' | 'other'>()
   const pendingReset = new Set()
   const requests = new Map()
   const resumedOrigins = new Map()
@@ -113,9 +113,9 @@ export function createReplyOrigin({
       && sameChat(earlier, entry) && earlier.binding === entry.binding
   }
 
-  function drop(sessionId) {
+  function drop(sessionId, brokenBy: 'im' | 'other' = 'im') {
     origins.delete(sessionId)
-    mixed.add(sessionId)
+    if (mixed.get(sessionId) !== 'im') mixed.set(sessionId, brokenBy)
     for (const [token, active] of activeOn) if (active === sessionId) release(token)
   }
 
@@ -202,11 +202,11 @@ export function createReplyOrigin({
       forgetRequest(rpcId)
       if (entry === undefined) drop(sessionId)
       else {
-        mixed.delete(sessionId)
+        if (mixed.get(sessionId) !== 'im') mixed.delete(sessionId)
         claim(sessionId, entry)
       }
     } else if (source?.kind === REPLY_KIND || !groupPost) {
-      drop(sessionId)
+      drop(sessionId, 'other')
     }
   }
 

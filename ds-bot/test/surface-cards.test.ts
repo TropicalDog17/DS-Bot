@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { setImmediate as flush } from 'node:timers/promises'
 import { test } from 'node:test'
-import { install } from '../src/host/card-lifecycle.ts'
+import { install, REOPEN_SAVE_ATTEMPTS } from '../src/host/card-lifecycle.ts'
 
 interface QuestionCard {
   answering?: { picked: string }
@@ -67,11 +68,12 @@ test('two surface answers race and only the first answer is delivered and closed
   assert.deepEqual(events.filter(e => e.event === 'card.closed').map(e => [e.outcome, e.picked]), [['answered', 'Yes']])
 })
 
-test('boot resumes an answering card and skips delivery when its message is already in the Inbox', async () => {
+test('boot resumes an answering card and skips delivery when its message is already in the Inbox', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const { core, open, answer, inbox, events, setFlush } = fixture()
   open()
   setFlush(async () => { throw new Error('interrupted') })
-  await assert.rejects(answer(), /interrupted/)
+  assert.equal(await answer(), true)
   assert.equal(core.state.questions.part.answering?.picked, 'Yes')
   setFlush(async () => {})
   await core.recoverCardAnswers()
@@ -96,4 +98,87 @@ test('finishing an accepted answer leaves its replacement question open', async 
   await first
   assert.deepEqual(core.openCards().map(entry => entry.key), ['q:q2'])
   assert.deepEqual(events.filter(entry => entry.event === 'card.closed').map(entry => [entry.key, entry.outcome]), [['q:q1', 'removed']])
+})
+
+test('a flush that fails after the answer is queued still reports success and closes on retry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { core, open, answer, events, inbox, setFlush } = fixture()
+  open()
+  await core.save()
+  let flushes = 0
+  setFlush(async () => {
+    flushes += 1
+    if (flushes === 1) throw new Error('flush failed')
+  })
+  assert.equal(await answer(), true)
+  assert.equal(inbox.nextTurn.length, 1)
+  assert.deepEqual(core.openCards().map(entry => entry.key), ['q:q1'])
+  assert.equal(events.filter(entry => entry.event === 'card.closed').length, 0)
+  t.mock.timers.tick(250)
+  await flush()
+  await flush()
+  assert.deepEqual(core.openCards(), [])
+  assert.deepEqual(events.filter(entry => entry.event === 'card.closed').map(entry => [entry.outcome, entry.picked]), [['answered', 'Yes']])
+})
+
+test('an answer keeps its card when the store takes a new copy of the state', async () => {
+  const { core, open, answer, events, inbox } = fixture()
+  open()
+  await core.save()
+  const save = core.save
+  let copied = false
+  core.save = async () => {
+    if (!copied) {
+      copied = true
+      const adopted = JSON.parse(JSON.stringify(core.state))
+      for (const key of Object.keys(core.state)) delete core.state[key]
+      Object.assign(core.state, adopted)
+    }
+    return save()
+  }
+  assert.equal(await answer(), true)
+  assert.equal(inbox.nextTurn.length, 1)
+  assert.equal(core.state.questions.part, undefined)
+  assert.deepEqual(events.filter(entry => entry.event === 'card.closed').map(entry => entry.outcome), ['answered'])
+})
+
+test('a card that cannot be saved after reopening stops retrying on a read-only host', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { core, open, answer } = fixture()
+  open()
+  await core.save()
+  let saves = 0
+  core.save = async () => {
+    saves += 1
+    if (saves > 1) throw new Error('cannot save')
+  }
+  core.resolveAgent = async () => { throw new Error('queue failed') }
+  await assert.rejects(answer(), /queue failed/)
+  assert.equal(saves, 2)
+  core.readOnly = () => 'The Bot team is open in another dsh'
+  t.mock.timers.tick(250)
+  await flush()
+  assert.equal(saves, 2)
+  t.mock.timers.tick(30_000)
+  await flush()
+  assert.equal(saves, 2)
+})
+
+test('a card that cannot be saved after reopening stops retrying after a few attempts', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { core, open, answer } = fixture()
+  open()
+  await core.save()
+  let saves = 0
+  core.save = async () => {
+    saves += 1
+    if (saves > 1) throw new Error('cannot save')
+  }
+  core.resolveAgent = async () => { throw new Error('queue failed') }
+  await assert.rejects(answer(), /queue failed/)
+  for (let round = 0; round < 10; round += 1) {
+    t.mock.timers.tick(30_000)
+    await flush()
+  }
+  assert.equal(saves, 2 + REOPEN_SAVE_ATTEMPTS)
 })

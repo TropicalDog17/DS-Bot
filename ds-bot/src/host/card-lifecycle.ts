@@ -4,6 +4,7 @@ import { questionReply, viewReply } from './parts.ts'
 
 const collection = { question: 'questions', view: 'views' } as const
 const prefix = { question: 'q', view: 'v', approval: 'a', board: 'b', secret: 's' } as const
+export const REOPEN_SAVE_ATTEMPTS = 5
 type SavedKind = keyof typeof collection
 type Kind = keyof typeof prefix
 type Outcome = 'answered' | 'dismissed' | 'replied' | 'expired' | 'removed'
@@ -41,7 +42,8 @@ export function install(rt) {
   const close = (kind: SavedKind, sessionId, outcome: Outcome, picked?, accepted?) => {
     const card = rt.own(rows(kind), sessionId)
     if (card === undefined) return false
-    if (accepted !== undefined ? card.answering !== accepted : card.answering !== undefined && outcome !== 'removed') return false
+    const answering = card.answering?.message?.id
+    if (accepted !== undefined ? answering !== accepted.message.id : answering !== undefined && outcome !== 'removed') return false
     delete rows(kind)[sessionId]
     if (outcome !== 'answered' && typeof card.callId === 'string') {
       const target = card.callSessionId ?? sessionId
@@ -95,13 +97,14 @@ export function install(rt) {
     return rt.own(rows(kind), current)?.id === card.id ? current : from
   }
 
-  function retry(work: () => Promise<void>, delay = 250) {
-    if (disposed) return
+  function retry(work: () => Promise<void>, delay = 250, left = Infinity) {
+    if (disposed || left <= 0) return
     const timer = setTimeout(() => {
       retries.delete(timer)
+      if (rt.readOnly() !== undefined) return
       void work().catch(error => {
         rt.warn('ds-bot: card answer retry failed: %s', error)
-        retry(work, Math.min(delay * 2, 30_000))
+        retry(work, Math.min(delay * 2, 30_000), left - 1)
       })
     }, delay)
     timer.unref?.()
@@ -111,32 +114,34 @@ export function install(rt) {
   async function reopen(kind: SavedKind, from, card, accepted) {
     const held = heldPart(kind, from, card)
     const heldCard = rt.own(rows(kind), held)
-    if (heldCard?.answering !== accepted) return
+    if (heldCard?.answering?.message?.id !== accepted.message.id) return
     delete heldCard.answering
     emit('card.open', describe(kind, held, heldCard))
     const save = () => rt.save({ required: true })
     try { await save() } catch (error) {
       rt.warn('ds-bot: restored card could not be saved: %s', error)
-      retry(save)
+      retry(save, 250, REOPEN_SAVE_ATTEMPTS)
     }
   }
 
   function deliver(kind: SavedKind, from, card, recovering = false): Promise<void> {
     const accepted = card.answering
     const { message, picked } = accepted
+    const acceptedId = message.id
     const current = delivering.get(message.id)
     if (current !== undefined) return current
     let session
     let flushed = false
     let closed = false
+    const stillAccepted = () => rt.own(rows(kind), heldPart(kind, from, card))?.answering?.message?.id === acceptedId
     const attempt = async () => {
       if (session === undefined) {
-        if (rt.own(rows(kind), heldPart(kind, from, card))?.answering !== accepted) return
+        if (!stillAccepted()) return
         const sessionId = currentPart(from)
         await rt.ensureCapabilities(sessionId)
         const agent = await rt.resolveAgent(sessionId)
         const delivered = recovering && await seen(agent, sessionId, message.id, message.source.cardAnswerId)
-        if (rt.own(rows(kind), heldPart(kind, from, card))?.answering !== accepted) return
+        if (!stillAccepted()) return
         if (!delivered) agent.followup(message)
         session = agent.session
       }
@@ -148,8 +153,15 @@ export function install(rt) {
       if (closed) await rt.save({ required: true })
     }
     const run = attempt().catch(async error => {
-      if (session !== undefined || recovering) retry(attempt)
-      else await reopen(kind, from, card, accepted)
+      if (session !== undefined) {
+        retry(attempt)
+        return
+      }
+      if (recovering) {
+        retry(attempt)
+        throw error
+      }
+      await reopen(kind, from, card, accepted)
       throw error
     }).finally(() => delivering.delete(message.id))
     delivering.set(message.id, run)

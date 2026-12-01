@@ -218,8 +218,9 @@ test('an accepted view answer retries a transient flush on the running host with
   t.after(off)
   const payload = { sessionId: 'writer-now', viewId: id, action: 'pick', values: { selected: ['A'] } }
   failFlush(new Error('flush failed'))
-  const failed = await call('view-reply', payload)
-  assert.match(failed.error.message, /flush failed/)
+  const accepted = await call('view-reply', payload)
+  assert.equal(accepted.ok, true)
+  assert.equal(accepted.value, true)
   assert.equal((await team()).views['writer-now'].id, id)
   assert.equal((await call('view-reply', payload)).error.code, 'bot/stale')
   failFlush(undefined)

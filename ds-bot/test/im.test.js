@@ -1090,7 +1090,7 @@ test('reply origin: a stale card answered in a race does not claim the chat for 
   assert.equal(s.fake.sent.length, stale, 'the stale answer did not claim the chat')
 })
 
-test('conflicting IM chats receive no shared answer, and the next turn starts clean', async t => {
+test('mixed IM chats cannot reclaim the same turn, and the next turn starts clean', async t => {
   const s = await start()
   t.after(s.stop)
   const { conn } = await pairedConn(s)
@@ -1098,6 +1098,8 @@ test('conflicting IM chats receive no shared answer, and the next turn starts cl
   await dm(s, 'u1', 'first')
   s.imTurn('a')
   await dm(s, 'u2', 'second')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  await dm(s, 'u1', 'third')
   s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
   s.fake.sent.length = 0
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'mixed' }] } })
