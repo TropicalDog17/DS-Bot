@@ -263,18 +263,19 @@ export default {
 
     // A topic deleted in Telegram takes the message to General instead, and DS Bot
     // forgets the topic so the next message makes a new one.
-    const toChat = async (chat, method, params) => {
+    const toChat = async (chat, method, params, keepTopic) => {
       const target = targetOf(chat)
       try {
         return await call(method, { ...target, ...params })
       } catch (error) {
         if (target.message_thread_id === undefined || !topicGone(error)) throw error
         handlers.onTopicGone?.(chat.key)
+        if (keepTopic) throw error
         return await call(method, { chat_id: target.chat_id, ...params })
       }
     }
 
-    const send = async (chat, { text, buttons, replyTo }) => {
+    const send = async (chat, { text, buttons, replyTo, keepTopic }) => {
       const chunks = chunkTelegram(text, TEXT_LIMIT)
       const messageIds = []
       const reply = Number.isInteger(replyTo) ? { reply_parameters: { message_id: replyTo } } : {}
@@ -284,11 +285,11 @@ export default {
           : {}
         const sendOne = async (body) => {
           try {
-            return await toChat(chat, 'sendMessage', { text: body, parse_mode: 'HTML', ...markup, ...reply })
+            return await toChat(chat, 'sendMessage', { text: body, parse_mode: 'HTML', ...markup, ...reply }, keepTopic)
           } catch (error) {
             // Telegram rejects entities it cannot parse; the same text goes plain.
             if (body !== chunk.text && /can't parse entities|parse entities/i.test(String(error?.message ?? ''))) {
-              return await toChat(chat, 'sendMessage', { text: chunk.text, ...markup, ...reply })
+              return await toChat(chat, 'sendMessage', { text: chunk.text, ...markup, ...reply }, keepTopic)
             }
             throw error
           }

@@ -1495,7 +1495,7 @@ ${card.title}` : ''}`)
     const { data } = await runtimeOf(conn.id)
     const rootMessageId = threadLinks(data.threadLinks).root(chatKey, roomId, threadId)
     const sendReply = replyTo => send({
-      text, replyTo,
+      text, replyTo, keepTopic: true,
       after: sent => { void rememberThreadLine(conn, chatKey, sent, roomId, threadId, false) },
     })
     if (rootMessageId !== undefined) { sendReply(rootMessageId); return }
@@ -1505,7 +1505,7 @@ ${card.title}` : ''}`)
     if (pending !== undefined) { pending.push(sendReply); return }
     rootPending.set(pendingKey, [sendReply])
     send({
-      text: `**${root.who}**: ${root.text}`,
+      text: `**${root.who}**: ${root.text}`, keepTopic: true,
       onDrop: () => { rootPending.delete(pendingKey) },
       after: sent => {
         const queued = rootPending.get(pendingKey) ?? []
