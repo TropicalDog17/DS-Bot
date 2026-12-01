@@ -1128,6 +1128,42 @@ test('a fresh Telegram steer reclaims its chat after web input in the same turn'
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Telegram response']])
 })
 
+test('a second Telegram chat cannot reclaim a turn that web input mixed', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn } = await pairedConn(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u2', name: 'U2', at: 1 })
+  await dm(s, 'u1', 'first')
+  s.imTurn('a')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: 'web:steer' } })
+  await dm(s, 'u2', 'second')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'answers u1 and u2' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await s.rt.save()
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [])
+})
+
+test('the original Telegram chat cannot reclaim a turn after web input and a second Telegram chat mixed it', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn } = await pairedConn(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u2', name: 'U2', at: 1 })
+  await dm(s, 'u1', 'first')
+  s.imTurn('a')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: 'web:steer' } })
+  await dm(s, 'u2', 'second')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  await dm(s, 'u1', 'third')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'answers u1 and u2' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await s.rt.save()
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [])
+})
+
 test('a Web question answer cannot inherit a previous IM destination', async t => {
   const s = await start()
   t.after(s.stop)

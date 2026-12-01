@@ -97,14 +97,17 @@ export function install(rt) {
     return rt.own(rows(kind), current)?.id === card.id ? current : from
   }
 
-  function retry(work: () => Promise<void>, delay = 250, left = Infinity) {
+  function retry(work: () => Promise<void>, delay = 250, left = Infinity, stopWhenReadOnly = false) {
     if (disposed || left <= 0) return
     const timer = setTimeout(() => {
       retries.delete(timer)
-      if (rt.readOnly() !== undefined) return
+      if (rt.readOnly() !== undefined) {
+        if (!stopWhenReadOnly) retry(work, Math.min(delay * 2, 30_000), left, stopWhenReadOnly)
+        return
+      }
       void work().catch(error => {
         rt.warn('ds-bot: card answer retry failed: %s', error)
-        retry(work, Math.min(delay * 2, 30_000), left - 1)
+        retry(work, Math.min(delay * 2, 30_000), left - 1, stopWhenReadOnly)
       })
     }, delay)
     timer.unref?.()
@@ -120,7 +123,7 @@ export function install(rt) {
     const save = () => rt.save({ required: true })
     try { await save() } catch (error) {
       rt.warn('ds-bot: restored card could not be saved: %s', error)
-      retry(save, 250, REOPEN_SAVE_ATTEMPTS)
+      retry(save, 250, REOPEN_SAVE_ATTEMPTS, true)
     }
   }
 

@@ -121,7 +121,7 @@ test('a flush that fails after the answer is queued still reports success and cl
   assert.deepEqual(events.filter(entry => entry.event === 'card.closed').map(entry => [entry.outcome, entry.picked]), [['answered', 'Yes']])
 })
 
-test('an answer keeps its card when the store takes a new copy of the state', async () => {
+test('an answer still closes its card when the store takes a new copy of the state', async () => {
   const { core, open, answer, events, inbox } = fixture()
   open()
   await core.save()
@@ -181,4 +181,30 @@ test('a card that cannot be saved after reopening stops retrying after a few att
     await flush()
   }
   assert.equal(saves, 2 + REOPEN_SAVE_ATTEMPTS)
+})
+
+test('a queued answer delivery retry finishes once a read-only host becomes writable again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { core, open, answer, events, inbox, setFlush } = fixture()
+  open()
+  await core.save()
+  let flushes = 0
+  setFlush(async () => {
+    flushes += 1
+    if (flushes === 1) throw new Error('flush failed')
+  })
+  assert.equal(await answer(), true)
+  assert.equal(inbox.nextTurn.length, 1)
+  core.readOnly = () => 'The Bot team is open in another dsh'
+  t.mock.timers.tick(250)
+  await flush()
+  assert.equal(flushes, 1)
+  assert.equal(events.filter(entry => entry.event === 'card.closed').length, 0)
+  core.readOnly = () => undefined
+  t.mock.timers.tick(500)
+  await flush()
+  await flush()
+  assert.equal(inbox.nextTurn.length, 1)
+  assert.deepEqual(core.openCards(), [])
+  assert.deepEqual(events.filter(entry => entry.event === 'card.closed').map(entry => [entry.outcome, entry.picked]), [['answered', 'Yes']])
 })
