@@ -17,6 +17,7 @@ import { Avatar, RoomAvatar } from '../ui/marks.tsx'
 import { ArrowDownIcon } from '../ui/icons.tsx'
 import { workPhrase } from '../ui/phrases.ts'
 import { ActionRow, Dock } from './chat/dock.tsx'
+import { GroupThread } from './chat/group-thread.tsx'
 import { Composer, type Photo } from './chat/composer.tsx'
 import { Actions, Item, keysOf, PhotoViewer, PhotoViewerCtx, type ChatItem, type FileRef, type ImageRef } from './chat/items.tsx'
 import { bumpMarkdownImageCache } from './chat/markdown.tsx'
@@ -100,8 +101,11 @@ const sameMessage = (item: ChatItem, sent: ChatItem) =>
 // The shared chat body for both shells: an inverted list (newest at the bottom, older
 // pages load as it scrolls up), the pending dock and the composer. `header` is the
 // shell's own (back row or pill).
-export function ChatView({ bot, room, header, onMissing }: { bot?: Bot; room?: Room; header: React.ReactNode; onMissing?: () => void }) {
+export function ChatView({ bot, room, header, onMissing, initialRoot, onCloseRoot }: { bot?: Bot; room?: Room; header: React.ReactNode; onMissing?: () => void; initialRoot?: number; onCloseRoot?: () => void }) {
   const navigation = useNavigation<any>()
+  const [rootSeq, setRootSeq] = useState(initialRoot)
+  useEffect(() => { setRootSeq(initialRoot) }, [initialRoot])
+  const closeThread = () => { setRootSeq(undefined); onCloseRoot?.() }
   const { team, call, refresh: refreshTeam, computer, hello } = useTeam()
   const { p, dark } = useTheme()
   const insets = useSafeAreaInsets()
@@ -442,6 +446,11 @@ export function ChatView({ bot, room, header, onMissing }: { bot?: Bot; room?: R
         <Item stamp={row.stamp} author={inRoom && item.botId !== undefined ? botsById.get(item.botId) : undefined} admin={inRoom && item.botId !== undefined && item.botId === admin}
           item={item} p={p} flat={flat} maxWidth={item.kind === 'bot' || item.kind === 'post' ? botMax : userMax} inRoom={inRoom} sessionId={sessionId}
           onLongPress={setMenuText} onOpenFile={openFile} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
+        {inRoom && item.roomRoot !== undefined ? (
+          <Pressable accessibilityRole="button" onPress={() => setRootSeq(item.roomRoot)} style={{ alignSelf: item.kind === 'user' ? 'flex-end' : 'flex-start', paddingHorizontal: 16, paddingVertical: 4 }}>
+            <Text style={{ color: p.accent }}>{t('Thread')}</Text>
+          </Pressable>
+        ) : null}
       </ErrorBoundary>
     )
   }, [inRoom, botsById, admin, p, flat, botMax, userMax, sessionId, openFile, retry, openSteps])
@@ -513,6 +522,7 @@ export function ChatView({ bot, room, header, onMissing }: { bot?: Bot; room?: R
       <Dock question={question} sessionId={sessionId} approvals={approvals} secrets={secrets} connectorRequests={connectorRequests} botName={bot?.name} onOpenConnector={connectorId => { if (connectorCanConnectOnMobile(connectorId)) navigation.navigate('Settings', { screen: 'Connectors', params: { focusId: connectorId }, initial: false }) }} btw={btw} handoff={browserHold} view={team?.views?.[sessionId]} call={call} p={p} expanded={expandedKey} onExpand={setExpandedKey} />
       {fileError ? <Text style={[type.small, { color: p.danger, textAlign: 'center', marginBottom: 4 }]} accessibilityRole="alert">{fileError}</Text> : null}
       {page !== null && loadError !== null ? <Text style={[type.small, { color: p.danger, textAlign: 'center', marginBottom: 4, marginHorizontal: 16 }]} accessibilityRole="alert">{loadError}</Text> : null}
+      {room !== undefined && rootSeq !== undefined ? <GroupThread key={rootSeq} room={room} rootSeq={rootSeq} close={closeThread} /> : null}
       <Composer name={bot?.name ?? room?.name ?? ''} running={running} canQueue={room === undefined} canStop={canStop} canAttach={hello?.capabilities?.includes('send-images') === true} onSend={send} onStop={stop} p={p} />
       <Actions visible={menuText !== null} text={menuText ?? ''} p={p}
         onClose={() => setMenuText(null)}

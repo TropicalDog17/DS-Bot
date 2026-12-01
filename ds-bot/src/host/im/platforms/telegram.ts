@@ -274,28 +274,29 @@ export default {
       }
     }
 
-    const send = async (chat, { text, buttons }) => {
+    const send = async (chat, { text, buttons, replyTo }) => {
       const chunks = chunkTelegram(text, TEXT_LIMIT)
-      let messageId
+      const messageIds = []
+      const reply = Number.isInteger(replyTo) ? { reply_parameters: { message_id: replyTo } } : {}
       for (const [index, chunk] of chunks.entries()) {
         const markup = index === chunks.length - 1 && buttons?.length > 0
           ? { reply_markup: { inline_keyboard: buttons.map(button => [{ text: button.label, callback_data: button.data }]) } }
           : {}
         const sendOne = async (body) => {
           try {
-            return await toChat(chat, 'sendMessage', { text: body, parse_mode: 'HTML', ...markup })
+            return await toChat(chat, 'sendMessage', { text: body, parse_mode: 'HTML', ...markup, ...reply })
           } catch (error) {
             // Telegram rejects entities it cannot parse; the same text goes plain.
             if (body !== chunk.text && /can't parse entities|parse entities/i.test(String(error?.message ?? ''))) {
-              return await toChat(chat, 'sendMessage', { text: chunk.text, ...markup })
+              return await toChat(chat, 'sendMessage', { text: chunk.text, ...markup, ...reply })
             }
             throw error
           }
         }
         const sent = await sendOne(chunk.html)
-        messageId = sent?.message_id ?? messageId
+        if (sent?.message_id !== undefined) messageIds.push(sent.message_id)
       }
-      return { messageId }
+      return { messageId: messageIds.at(-1), messageIds }
     }
 
     const sendFile = async (chat, { name, data, caption }) => {

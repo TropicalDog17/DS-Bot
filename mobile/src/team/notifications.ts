@@ -22,11 +22,11 @@ export interface PhoneNotification {
 export function messageNotification(boot: string, value: unknown): PhoneNotification | undefined {
   const notice = value as {
     kind?: string; seq?: number; botId?: string; roomId?: string
-    name?: string; title?: string; text?: string; role?: string; own?: boolean
+    name?: string; title?: string; text?: string; role?: string; own?: boolean; rootSeq?: number
   } | null
   if ((notice?.kind !== 'message' && notice?.kind !== 'group') || !Number.isSafeInteger(notice.seq)) return undefined
   const target: NotificationTarget = notice.kind === 'group'
-    ? { kind: 'room', id: notice.roomId ?? '' }
+    ? { kind: 'room', id: notice.roomId ?? '', ...(Number.isInteger(notice.rootSeq) ? { rootSeq: notice.rootSeq } : {}) }
     : { kind: 'bot', id: notice.botId ?? '' }
   if (typeof target.id !== 'string' || target.id === '') return undefined
   const title = notice.kind === 'group' ? notice.title : notice.name

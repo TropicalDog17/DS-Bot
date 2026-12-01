@@ -139,3 +139,29 @@ test('group thread calls @mentioned member into its own thread session and rejec
   assert.equal(found.results.length, 1)
   assert.equal(found.results[0].threadId, root.seq)
 })
+
+test('a late reply, failure and restart resume keep the original group thread', async (t) => {
+  const { rt, prompts } = setup(t)
+  await rt.load()
+  const room = rt.roomOf('r1')
+  const events = []
+  const off = rt.feedTap((event, data) => { if (event === 'thread.line') events.push(data) })
+  t.after(off)
+  const root = rt.logRoom(room, { who: 'User', text: 'Rollout' })
+  await rt.sendMessage({ sessionId: room.id, rootSeq: root.seq, content: [{ type: 'text', text: 'Try canary' }], origin: 'web' })
+  await settleRoom(rt, room.id)
+  const sessionId = room.threadSessions[root.seq].a
+  const info = { role: 'room', roomId: room.id, threadId: root.seq }
+  await rt.lateRoomReply(sessionId, info, 'The canary is healthy')
+  await rt.lateRoomFailure(sessionId, info, { code: 'SESSION', message: 'Lost connection' })
+  await rt.resumeInterruptedTurn(sessionId, { botId: 'a', roomId: room.id, threadId: root.seq, since: Date.now(), trigger: info })
+  await rt.save()
+  assert.equal(prompts.at(-1).sessionId, sessionId)
+  assert.deepEqual(events.slice(-3).map(entry => [entry.threadId, entry.root.seq, entry.line.kind ?? entry.line.text]), [
+    [root.seq, root.seq, 'The canary is healthy'],
+    [root.seq, root.seq, 'notice'],
+    [root.seq, root.seq, 'resumed'],
+  ])
+  assert.equal(rt.groupRowsView(room.id, 1).rows.length, 1)
+  assert.equal(rt.roomActive(room.id), false)
+})

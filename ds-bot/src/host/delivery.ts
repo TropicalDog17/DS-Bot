@@ -46,14 +46,16 @@ export function install(rt) {
   rt.pushSurfaces = (kind, entry) => routes(kind, entry.roomId ?? entry.botId, entry.sessionId)
   rt.recordSurfaceUse = recordUse
   rt.deliveryPlace = place
-  rt.roomDelivery = (room, line) => {
+  rt.roomDelivery = (room, line, root) => {
     const type = line.threadId !== undefined ? 'thread.line' : 'room.line'
     rt.afterSaveEvent(type, {
       ...place(room.sessionId ?? room.id), roomId: room.id, botId: line.botId, threadId: line.threadId,
-      rootSeq: line.threadId, line, push: routes('reply', room.id, room.sessionId ?? room.id),
+      rootSeq: line.threadId, line, root, push: routes('reply', room.id, room.sessionId ?? room.id),
     })
     void rt.save().catch(() => {})
   }
+
+  rt.roomTurnState = (room, threadId, status) => publish('turn.state', { roomId: room.id, sessionId: room.sessionId ?? room.id, threadId, status })
 
   const sendState = (sessionId, status) => {
     const target = place(sessionId)

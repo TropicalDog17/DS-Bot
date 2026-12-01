@@ -9,6 +9,7 @@ import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.ts'
 import { createReplyOrigin } from '../reply-origin.ts'
 import { createImOutbox } from './outbox.ts'
 import { adapters } from './platforms/index.ts'
+import { threadLinks } from './thread-links.ts'
 import { splitTopicKey, topicKey } from './topics.ts'
 
 const RECONCILE_MS = 15_000
@@ -232,6 +233,7 @@ export function install(rt) {
         runtime: data?.runtime !== null && typeof data?.runtime === 'object' ? data.runtime : {},
         cards: data?.cards !== null && typeof data?.cards === 'object' ? data.cards : {},
         pushed: data?.pushed !== null && typeof data?.pushed === 'object' ? data.pushed : {},
+        threadLinks: data?.threadLinks !== null && typeof data?.threadLinks === 'object' ? data.threadLinks : {},
         topics: data?.topics !== null && typeof data?.topics === 'object' ? data.topics : {},
       },
       timer: undefined,
@@ -752,6 +754,19 @@ export function install(rt) {
     return undefined
   }
 
+  const roomRequests = new Map()
+  const threadRoutes = new Map()
+  const inRoomThread = (roomId, rootSeq) => JSON.stringify([roomId, rootSeq])
+  const rememberRoomRequest = (requestId, conn, msg, roomId, rootSeq?) => {
+    if (conn.platform !== 'telegram' || !Number.isInteger(msg.messageId)) return
+    if (roomRequests.size >= 256) roomRequests.delete(roomRequests.keys().next().value)
+    roomRequests.set(requestId, { conn, chat: msg.chat, messageId: msg.messageId, roomId })
+    if (rootSeq !== undefined) {
+      if (threadRoutes.size >= 1000) threadRoutes.delete(threadRoutes.keys().next().value)
+      threadRoutes.set(inRoomThread(roomId, rootSeq), { conn, chat: msg.chat, chatKey: msg.chat.key })
+    }
+  }
+
   const onMessage = (conn) => async (msg) => {
     if (!paired(conn, msg.sender.id)) {
       if (msg.chat.kind === 'group' && !msg.mentioned) return
@@ -761,9 +776,10 @@ export function install(rt) {
       return
     }
     conn.chats ??= {}
-    await runtimeOf(conn.id)
+    const { data } = await runtimeOf(conn.id)
     const base = splitTopicKey(msg.chat.key).base
-    if (msg.chat.kind === 'group' && !msg.mentioned && !(isForum(conn.chats[base]) && isOwnTopic(conn, msg.chat.key))) return
+    const address = conn.platform === 'telegram' && msg.replyTo !== undefined ? threadLinks(data.threadLinks).address(msg.chat.key, msg.replyTo) : undefined
+    if (address === undefined && msg.chat.kind === 'group' && !msg.mentioned && !(isForum(conn.chats[base]) && isOwnTopic(conn, msg.chat.key))) return
     const joined = await recordChat(conn, base, msg.chat)
     const body = String(msg.text ?? '').trim()
     const chat = conn.chats[base]
@@ -793,6 +809,13 @@ export function install(rt) {
     if (await answerByNumber(conn, msg, body)) return
     if (target === undefined) {
       await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+      return
+    }
+    if (address !== undefined && address.roomId === target.roomId) {
+      if (body === '') return
+      const requestId = `im:${conn.platform}:${randomUUID()}`
+      rememberRoomRequest(requestId, conn, msg, address.roomId, address.rootSeq)
+      await rt.sendMessage({ sessionId: address.roomId, rootSeq: address.rootSeq, content: [{ type: 'text', text: body }], requestId, origin: 'im' })
       return
     }
     const sessionId = target.botId ?? target.roomId
@@ -831,6 +854,7 @@ export function install(rt) {
     if (content.length === 0) return
     const requestId = `im:${conn.platform}:${randomUUID()}`
     origin.rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
+    if (target.roomId !== undefined) rememberRoomRequest(requestId, conn, msg, target.roomId)
     await rt.sendMessage({ sessionId, content, requestId, origin: 'im' })
   }
 
@@ -1413,6 +1437,10 @@ ${card.title}` : ''}`)
     void next.then(() => { if (sessionLanes.get(sessionId) === next) sessionLanes.delete(sessionId) })
   }
   const destinationOf = (entry) => {
+    if (entry.threadId !== undefined) {
+      const route = threadRoutes.get(inRoomThread(entry.roomId, entry.threadId))
+      if (route !== undefined && runners.has(route.conn.id)) return route
+    }
     const direct = origin.deliveryOf(entry.sessionId)
     if (direct !== undefined) return direct
     if (state.prefs?.pushSurface !== 'telegram') return undefined
@@ -1427,19 +1455,73 @@ ${card.title}` : ''}`)
   }
   ctx.on('session/event', (session, event) => origin.onEvent(session.id, event))
 
+  const rootPending = new Map()
+  const rememberThreadLine = async (conn, chatKey, sent, roomId, seq, isRoot) => {
+    const { data } = await runtimeOf(conn.id)
+    const links = threadLinks(data.threadLinks)
+    for (const messageId of sent?.messageIds ?? [sent?.messageId]) links.remember(chatKey, messageId, roomId, seq, isRoot)
+    scheduleWrite(conn.id)
+  }
+  const threadText = line => line.kind === 'notice' ? (line.detail ?? line.message)
+    : line.kind === 'resumed' || line.kind === 'cut' ? `${line.who} is picking up after a restart.`
+      : line.kind === 'stopped' ? `${line.who} stopped.` : line.text
+  const sendRoomLine = async (reply, entry) => {
+    const { conn, chatKey } = reply
+    const { line, root, roomId, threadId } = entry
+    const body = threadText(line)
+    if (line.botId === undefined && (threadId === undefined || line.kind !== 'notice') || !body?.trim()) return
+    const chat = { key: chatKey, kind: reply.chat.kind, title: reply.chat.title }
+    const send = job => enqueue(conn, chatKey, { chat, canSend: reply.canSend, ...job })
+    const text = line.kind === undefined ? `**${line.who}**: ${body}` : body
+    if (conn.platform !== 'telegram') {
+      if (threadId === undefined && line.kind === undefined) send({ text })
+      return
+    }
+    if (threadId === undefined) {
+      if (line.kind === undefined) send({ text, after: sent => { void rememberThreadLine(conn, chatKey, sent, roomId, line.seq, true) } })
+      return
+    }
+    const { data } = await runtimeOf(conn.id)
+    const rootMessageId = threadLinks(data.threadLinks).root(chatKey, roomId, threadId)
+    const sendReply = replyTo => send({
+      text, replyTo,
+      after: sent => { void rememberThreadLine(conn, chatKey, sent, roomId, threadId, false) },
+    })
+    if (rootMessageId !== undefined) { sendReply(rootMessageId); return }
+    if (root === undefined || typeof root.text !== 'string' || root.text === '') return
+    const pendingKey = JSON.stringify([conn.id, chatKey, roomId, threadId])
+    const pending = rootPending.get(pendingKey)
+    if (pending !== undefined) { pending.push(sendReply); return }
+    rootPending.set(pendingKey, [sendReply])
+    send({
+      text: `**${root.who}**: ${root.text}`,
+      onDrop: () => { rootPending.delete(pendingKey) },
+      after: sent => {
+        const queued = rootPending.get(pendingKey) ?? []
+        rootPending.delete(pendingKey)
+        if (sent?.messageId === undefined) return
+        void rememberThreadLine(conn, chatKey, sent, roomId, threadId, true)
+        for (const follow of queued) follow(sent.messageId)
+      },
+    })
+  }
+
   const stopWatchingDelivery = rt.feedTap((event, entry) => {
     if (event !== 'step' && event !== 'reply' && event !== 'room.line' && event !== 'thread.line') return
+    if (entry.line?.request !== undefined) {
+      const heard = roomRequests.get(entry.line.request)
+      if (heard !== undefined) {
+        roomRequests.delete(entry.line.request)
+        if (heard.roomId === entry.roomId) void rememberThreadLine(heard.conn, heard.chat.key, heard, entry.roomId, entry.threadId ?? entry.line.seq, entry.threadId === undefined)
+      }
+    }
     if (!entry.push.includes('im')) return
     const reply = destinationOf(entry)
     if (reply === undefined) return
+    if (entry.line !== undefined) { void sendRoomLine(reply, entry).catch(error => rt.warn('ds-bot: im room line failed: %s', error)); return }
     const sendAt = (chatKey) => {
       const chat = { key: chatKey, kind: reply.chat.kind, title: reply.chat.title }
       const send = (job) => enqueue(reply.conn, chatKey, { chat, canSend: (reply as any).canSend, ...job })
-      if (entry.line !== undefined) {
-        const { line } = entry
-        if (line.botId !== undefined && line.kind === undefined && typeof line.text === 'string' && line.text.trim() !== '') send({ text: `**${line.who}**: ${line.text}` })
-        return
-      }
       const card = entry.cardId === undefined ? '' : `${rt.botOf(entry.botId)?.name ?? '?'} · ${cardLabel(entry.cardId)}`
       const label = card === '' ? '' : `**${card}**: `
       if (entry.text) send({ text: label + entry.text })
@@ -1487,6 +1569,9 @@ ${card.title}` : ''}`)
       stopWatchingCards()
       stopWatchingDelivery()
       origin.clear()
+      threadRoutes.clear()
+      rootPending.clear()
+      roomRequests.clear()
       return Promise.all([...runners.keys()].map(stop)).then(async () => {
         for (const held of runtimes.values()) if (held.timer !== undefined) clearTimeout(held.timer)
         await Promise.all([...runtimes.keys()].map(writeRuntime)).catch(() => {})

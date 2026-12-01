@@ -163,9 +163,11 @@ export function usePhoneNotifications(hostId: string) {
 }
 
 export function notificationDestination(value: unknown): { hostId: string; target: NotificationTarget } | undefined {
-  const data = value as { hostId?: unknown; target?: { kind?: unknown; id?: unknown } } | null
+  const data = value as { hostId?: unknown; target?: { kind?: unknown; id?: unknown; rootSeq?: unknown } } | null
   if (typeof data?.hostId !== 'string' || typeof data.target?.id !== 'string' || data.target.id === '') return undefined
   const { kind, id } = data.target
   if (kind !== 'bot' && kind !== 'room' && kind !== 'board') return undefined
+  const root = data.target?.rootSeq
+  if (kind === 'room' && typeof root === 'number' && Number.isInteger(root)) return { hostId: data.hostId, target: { kind, id, rootSeq: root } }
   return { hostId: data.hostId, target: { kind, id } }
 }

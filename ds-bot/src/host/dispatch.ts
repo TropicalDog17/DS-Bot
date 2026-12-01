@@ -129,6 +129,7 @@ export interface SavedDelivery {
   role?: DeliveryRole | string
   replyTo?: string
   roomId?: string
+  threadId?: number
   audience?: 'user'
   note?: string
   exchangeId: string
@@ -198,6 +199,7 @@ export type BotRequestOutcome =
 export interface GroupRequestInput {
   caller: string
   roomId: string
+  threadId?: number
   name?: string
   payload: Record<string, unknown>
 }
@@ -211,6 +213,7 @@ export interface ReplyInput {
   role?: 'reply' | 'report' | 'stopped' | 'request' | 'room' | 'retry' | string
   replyTo?: string
   roomId?: string
+  threadId?: number
   audience?: 'user'
   note?: string
   exchangeId?: string
@@ -232,6 +235,7 @@ export interface GroupTurnInput {
   toId: string
   sessionId: string
   roomId: string
+  threadId?: number
   text: string
   note?: string
   exchangeId?: string
@@ -249,6 +253,7 @@ export interface NoticeInput {
   sessionId?: string
   role?: DeliveryRole | string
   roomId?: string
+  threadId?: number
   note?: string
   text: string
   steer?: boolean
@@ -560,6 +565,7 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
       role,
       replyTo,
       roomId,
+      threadId,
       audience,
       note,
       exchangeId,
@@ -606,6 +612,7 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
         ...(fromPart ? { senderPart: fromPart } : {}),
         ...(replyTo ? { replyTo } : {}),
         ...(roomId ? { roomId } : {}),
+        ...(threadId === undefined ? {} : { threadId }),
         ...(audience === 'user' ? { audience } : {}),
         ...(deferred ? { deferred: true } : {}),
         ...(resumed ? { resumed: true } : {}),
@@ -886,6 +893,7 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
     sessionId: input.sessionId,
     role: 'room',
     roomId: input.roomId,
+    threadId: input.threadId,
     exchangeId: input.exchangeId ?? randomUUID(),
     note: input.note,
     text: input.text,
