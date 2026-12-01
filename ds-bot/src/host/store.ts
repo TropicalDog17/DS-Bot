@@ -381,6 +381,9 @@ export function install(rt) {
     return warnReadOnly()
   }
 
+  let events = []
+  const afterSaveEvent = (event, data) => { events.push({ event, data: structuredClone(data) }) }
+
   const save = ({ required = false } = {}) => {
     if (stopped) return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
     indexSessions()
@@ -395,6 +398,9 @@ export function install(rt) {
       state.revision += 1
       state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
       const snapshot = JSON.stringify(state)
+      const batch = events
+      events = []
+      const revision = state.revision
       const temp = `${statePath}.${process.pid}.tmp`
       try {
         await mkdir(home, { recursive: true })
@@ -414,11 +420,13 @@ export function install(rt) {
         ensureLock()
         await replaceFile(temp, statePath, ensureLock)
         seen = stamp()
+        for (const { event, data } of batch) rt.publishFeed?.(event, { ...data, revision })
         rt.capabilitiesStateSaved?.()
         for (const listener of savedListeners) {
           try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
       } catch (error) {
+        events = [...batch, ...events]
         await unlink(temp).catch(() => {})
         throw error
       }
@@ -550,14 +558,8 @@ export function install(rt) {
     return () => savedListeners.delete(listener)
   }
 
-  const closeCard = (sessionId, card, outcome) => {
-    if (typeof card?.callId !== 'string') return
-    const target = typeof card.callSessionId === 'string' ? card.callSessionId : sessionId
-    state.closedCards[target] = { ...own(state.closedCards, target), [card.callId]: outcome }
-  }
-
   Object.assign(rt, {
-    state, load, save, refresh, readOnly, hasLoaded, syncReadOnly, own, onSaved, closeCard,
+    state, load, save, refresh, readOnly, hasLoaded, syncReadOnly, own, onSaved, afterSaveEvent,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession,
     sessionIndex, chatOwners, groupOwners, roomOwners, pastOwners, onSessionIdentityChange,
     groupSessionsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,

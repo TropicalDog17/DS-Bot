@@ -412,16 +412,7 @@ export function install(rt) {
         job.next = successor
         if (state.switching[agent.id] !== undefined) state.switching[agent.id].next = successor
       }
-      if (state.questions[agent.id] !== undefined) {
-        const pending = state.questions[agent.id]
-        state.questions[freshId] = pending.callId && !pending.callSessionId ? { ...pending, callSessionId: agent.id } : pending
-        delete state.questions[agent.id]
-      }
-      if (state.views?.[agent.id] !== undefined) {
-        const pending = state.views[agent.id]
-        state.views[freshId] = pending.callId && !pending.callSessionId ? { ...pending, callSessionId: agent.id } : pending
-        delete state.views[agent.id]
-      }
+      rt.moveCards(agent.id, freshId)
     }
     await rt.save()
     const now = bot === undefined ? undefined : await freshRoute(bot, session)
@@ -796,14 +787,7 @@ export function install(rt) {
     activateSegmentPart(bot, partId)
     index.swapChatPart(current, partId, botId)
     state.switching[current] = { botId }
-    if (state.questions[current] !== undefined) {
-      rt.closeCard(current, state.questions[current], 'dismissed')
-      delete state.questions[current]
-    }
-    if (state.views?.[current] !== undefined) {
-      rt.closeCard(current, state.views[current], 'dismissed')
-      delete state.views[current]
-    }
+    rt.closeCardsForSession(current, 'dismissed')
     await rt.applyModel(bot, { force: true }).catch(error => rt.warn('ds-bot: model for %s not applied: %s', bot.name, error))
     await rt.applyPermission(bot, partId, undefined).catch(() => {})
     await rt.save()

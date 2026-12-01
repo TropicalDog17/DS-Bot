@@ -323,6 +323,7 @@ test('a member\'s approval in a group is a notice that names the group', async (
   const [approve] = ctx.listeners.get('approval/request')
   const controller = new AbortController()
   const answer = approve({ agent: { id: sessionId }, toolName: 'bash', reason: 'run tests', signal: controller.signal }, () => 'allowed-once')
+  await rt.save()
   const { notices } = (await call('notices', { boot, since: seq })).value
   assert.deepEqual(notices.map(notice => [notice.kind, notice.botId, notice.roomId, notice.title, notice.text]), [['approval', writer.id, room.id, 'Launch', 'bash']])
   controller.abort()
@@ -860,7 +861,7 @@ test('chat with steps computes thinking time from the loaded page without re-rea
   assert.equal(pageCalls, 1)
 })
 
-test('desktop approval settlement emits a live feed event and clears pending approvals on unchanged state poll', async (t) => {
+test('desktop approval settlement emits a saved card close and clears pending approvals', async (t) => {
   const { call, ctx, rt, stop } = start()
   t.after(stop)
   const { writer, room } = await team(call)
@@ -880,10 +881,10 @@ test('desktop approval settlement emits a live feed event and clears pending app
   events.length = 0
   controller.abort()
   assert.equal(await answer, 'cancelled')
-  await waitFor(() => events.some(e => e.event === 'live'))
+  await waitFor(() => events.some(e => e.event === 'card.closed'))
 
   const nextState = (await call('state', { since: openState.revision, live: openState.liveKey })).value
-  assert.equal(nextState.unchanged, true)
+  assert.ok(nextState.revision > openState.revision)
   assert.notEqual(nextState.liveKey, openState.liveKey)
   assert.deepEqual(nextState.work.approvals, [])
 })

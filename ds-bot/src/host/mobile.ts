@@ -43,7 +43,7 @@ export const CAPABILITIES = [
   'file-download-chunks',
   'write-state',
 ]
-export const NOTICE_KINDS = ['message', 'group', 'done', 'question', 'view', 'approval']
+export const NOTICE_KINDS = ['message', 'group', 'done', 'question', 'view', 'approval', 'board', 'secret']
 
 const NOTICES_KEPT = 200
 const PREVIEWS_KEPT = 200
@@ -51,7 +51,7 @@ const NOTICE_TEXT_MAX = 300
 const ROOM_PAGE = 60
 const ROOM_SIGNAL_MS = 150
 const LIVE_SIGNAL_MS = 50
-const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'failed', 'missed', 'lookup', 'resumed', 'cut'])
+const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'board', 'secret', 'failed', 'missed', 'lookup', 'resumed', 'cut'])
 const POST_HEADER = /^\[Group post from [^\r\n]*\]\r?\n/
 
 const flat = text => String(text ?? '').replace(/\s+/g, ' ').trim()
@@ -181,15 +181,6 @@ export function install(rt) {
     else if (line.kind === 'done') botNotice(line.botId, { kind: 'done', ...base, text: '' })
   }
 
-  rt.cardShown = (sessionId, kind, text) => {
-    const botId = rt.chatOwners.get(sessionId)
-    if (botId !== undefined) botNotice(botId, { kind, sessionId, text })
-  }
-  rt.approvalWaiting = (entry) => {
-    const room = rt.roomOf(entry.roomId)
-    botNotice(entry.botId, { kind: 'approval', sessionId: entry.sessionId, ...(room ? { roomId: room.id, title: room.name } : {}), text: entry.tool })
-  }
-
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
@@ -213,7 +204,7 @@ export function install(rt) {
       rt.publishFeed?.('live', {})
     }, LIVE_SIGNAL_MS)
   }
-  const offApproval = rt.onApproval?.(() => liveChanged())
+
   const offHolds = rt.browserChannel?.subscribeHolds?.(() => liveChanged())
 
   ctx.effect(() => () => {
@@ -221,10 +212,11 @@ export function install(rt) {
     roomTimers.clear()
     clearTimeout(liveTimer)
     liveTimer = undefined
-    offApproval?.()
+
     offHolds?.()
   }, 'ds-bot: mobile room signals')
 
+  rt.mobileNotice = botNotice
   rt.apiVersion = API_VERSION
   rt.noticeCursor = () => ({ boot, seq })
 

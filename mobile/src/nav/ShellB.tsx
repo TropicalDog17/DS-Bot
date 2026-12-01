@@ -318,7 +318,8 @@ function PhoneNotifications({ hostId }: { hostId: string }) {
     const open = () => {
       if (!navigation.getState()?.routes.length) return false
       drawer.close()
-      openChat(navigation, destination.target)
+      if (destination.target.kind === 'board') navigation.navigate('Board', { cardId: destination.target.id })
+      else openChat(navigation, destination.target)
       clearLastNotificationResponse()
       return true
     }

@@ -233,21 +233,33 @@ export function notesService(rt) {
     // { cardId?, botId?, text, options? } -> { sent: number }. A short line to the user's phone: the
     // Main Bot's own IM chats get it with no message of theirs having asked (im/index.js
     // push). A reply to it there comes back through onCardNote.
-    async push({ cardId, botId, text, options }: Record<string, any> = {}) {
+    async push({ cardId, botId, text }: Record<string, any> = {}) {
       const line = oneLine(text, PUSH_MAX)
       if (line === '' || typeof rt.imPush !== 'function') return { sent: 0 }
-      const choices = Array.isArray(options) ? options.map(item => oneLine(item, 80)).filter(Boolean) : undefined
       return {
         sent: await rt.imPush({
           text: line,
           ...(typeof cardId === 'string' ? { cardId } : {}),
           ...(typeof botId === 'string' ? { botId } : {}),
-          ...(choices !== undefined && choices.length > 0 ? { options: choices } : {}),
         }),
       }
     },
     // listener({ cardId, text, requestId }) -> Promise<boolean>: true when it took the
     // reply (the board saves it on the card and delivers it). Returns the unsubscribe.
+    requestId: origin => `${origin}:${randomUUID()}`,
+    async boardSaved(events) {
+      for (const { event, ask, ...fields } of events) rt.cardEvent(event, 'board', threadOf(ask.botId, ask.cardId), ask, fields)
+      if (events.length > 0) await rt.save({ required: true })
+      rt.publishFeed?.('board.changed', {})
+    },
+    onBoardAsks({ read, answer }) {
+      rt.boardAsks = () => read().map(ask => ({ ...ask, sessionId: threadOf(ask.botId, ask.cardId) }))
+      rt.answerBoardAsk = answer
+      return () => {
+        delete rt.boardAsks
+        delete rt.answerBoardAsk
+      }
+    },
     onCardNote(listener) {
       cardNotes.add(listener)
       return () => { cardNotes.delete(listener) }

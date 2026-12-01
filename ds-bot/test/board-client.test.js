@@ -462,17 +462,17 @@ test('a Bot\'s question shows its options as buttons; a tap sends the pick, whic
   const roster = { byId: { b: bot }, bots: [bot], board: { cards: {} } }
   const asking = card('k', 'review', { assignee: 'b', notes: [
     { at: now - 2000, by: 'user', text: 'deploy?' },
-    { at: now - 1000, by: 'b', text: 'Which **environment**?', options: ['Staging', 'Production'] },
+    { id: 'ask1', at: now - 1000, by: 'b', text: 'Which **environment**?', options: ['Staging', 'Production'] },
     { at: now - 500, by: 'b', text: 'Waiting for your pick.' },
   ] })
   const sent = []
-  const actions = { boardNote: (id, text) => { sent.push([id, text]); return Promise.resolve() } }
+  const actions = { boardAnswer: (id, text) => { sent.push([id, text]); return Promise.resolve() } }
   const tree = { type: CardDetail, props: { card: asking, roster, actions }, children: [] }
   const buttons = all(tree, 'bt-board-option')
   assert.deepEqual(plain(buttons.map(text)), ['Staging', 'Production'])
   assert.equal(buttons.some(button => button.props.disabled), false)
   buttons[1].props.onClick()
-  assert.deepEqual(sent, [['k', 'Production']])
+  assert.deepEqual(sent, [['ask1', 'Production']])
   const answered = { ...asking, notes: [...asking.notes, { at: now, by: 'user', text: 'Production' }] }
   const after = all({ type: CardDetail, props: { card: answered, roster, actions }, children: [] }, 'bt-board-option')
   assert.deepEqual(plain(after.map(button => [button.props.disabled, button.props['data-picked'] ?? false])), [[true, false], [true, true]])

@@ -835,16 +835,7 @@ export function install(rt) {
           const own = rt.chatOwners.get(id)
           if (own !== undefined) rt.userWrote(own)
           let dropped = false
-          if (state.questions[id] !== undefined) {
-            rt.closeCard(id, state.questions[id], 'replied')
-            delete state.questions[id]
-            dropped = true
-          }
-          if (state.views?.[id] !== undefined) {
-            rt.closeCard(id, state.views[id], 'replied')
-            delete state.views[id]
-            dropped = true
-          }
+          if (rt.closeCardsForSession(id, 'replied')) void rt.save().catch(() => {})
           if (dropped) void rt.save().catch(() => {})
         }
         break

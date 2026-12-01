@@ -285,6 +285,7 @@ export function install(rt) {
     return () => { learningListeners.delete(listener) }
   }
   const notifyLearning = () => {
+    rt.publishFeed?.('learning.changed', {})
     for (const listener of learningListeners) {
       try { listener() } catch {}
     }

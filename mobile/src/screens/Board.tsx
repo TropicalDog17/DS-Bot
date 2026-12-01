@@ -146,7 +146,7 @@ function CardDetail({ card, nameOf, canWrite, busy, notice, error, onAction }: {
             <NoteText note={notes[question.index]} author={nameOf(notes[question.index].by ?? 'user')} onLink={openLink} />
             {question.options.map(option => (
               <AskOption key={option} label={option} selected={question.answer === option}
-                disabled={!editable || busy || question.answer !== undefined} onPress={() => void onAction(boardActions.answer(card.id, option))} />
+                disabled={!editable || busy || question.answer !== undefined || !notes[question.index].id} onPress={() => void onAction(boardActions.answer(card.id, notes[question.index].id ?? '', option))} />
             ))}
           </View>
         ) : null}
@@ -208,7 +208,7 @@ function ColumnHeader({ status, count }: { status: BoardCard['status']; count: n
   )
 }
 
-export function Board({ navigation }: { navigation: { goBack: () => void } }) {
+export function Board({ navigation, route }: { navigation: { goBack: () => void }; route?: { params?: { cardId?: string } } }) {
   const { computer } = useTeam()
   return <BoardPage key={computer?.hostDeviceId} onBack={() => navigation.goBack()} />
 }
@@ -221,7 +221,7 @@ function BoardPage({ onBack }: { onBack: () => void }) {
   const { width } = useWindowDimensions()
   const showColumns = width - insets.left - insets.right >= 880
   const [state, setState] = useState<BoardState | null>(null)
-  const [selected, setSelected] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(route?.params?.cardId ?? null)
   const [showDone, setShowDone] = useState(false)
   const [busy, setBusy] = useState(false)
   const [stale, setStale] = useState(false)

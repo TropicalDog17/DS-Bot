@@ -1,0 +1,154 @@
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { validateViewAnswer } from 'deep-view/core'
+import { questionReply, viewReply } from './parts.ts'
+
+const collection = { question: 'questions', view: 'views' } as const
+const prefix = { question: 'q', view: 'v', approval: 'a', board: 'b', secret: 's' } as const
+type SavedKind = keyof typeof collection
+type Kind = keyof typeof prefix
+type Outcome = 'answered' | 'dismissed' | 'replied' | 'expired' | 'removed'
+
+export const cardKey = (kind: Kind, id: string) => `${prefix[kind]}:${id}`
+const stale = () => Object.assign(new Error('This card is already closed'), { code: 'bot/stale' })
+const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
+
+export function install(rt) {
+  const { state, ctx } = rt
+  const delivering = new Map<string, Promise<void>>()
+  const rows = kind => state[collection[kind]]
+  const describe = (kind: Kind, sessionId, card) => ({
+    key: cardKey(kind, card.id), kind, id: card.id, sessionId, card,
+    botId: card.botId ?? rt.chatOwners.get(sessionId) ?? rt.groupOwners.get(sessionId)?.botId ?? rt.pastOwners.get(sessionId)?.botId,
+    roomId: card.roomId ?? rt.groupOwners.get(sessionId)?.roomId,
+  })
+  const emit = (event, entry) => rt.afterSaveEvent(event, entry)
+  const openCards = () => [
+    ...(['question', 'view'] as const).flatMap(kind => Object.entries(rows(kind) ?? {})
+      .filter(([, card]: [string, any]) => card.answering === undefined)
+      .map(([sessionId, card]) => describe(kind, sessionId, card))),
+    ...(rt.approvalsView?.() ?? []).map(card => describe('approval', card.sessionId, card)),
+    ...Object.entries(state.secretRequests ?? {}).flatMap(([botId, cards]: [string, any]) => cards
+      .filter(card => card.status === 'pending').map(card => describe('secret', card.sessionId, { ...card, botId }))),
+    ...(rt.boardAsks?.() ?? []).map(card => describe('board', card.sessionId, card)),
+  ]
+  const open = (kind: SavedKind, sessionId, card) => {
+    close(kind, sessionId, 'removed')
+    rows(kind)[sessionId] = card
+    emit('card.open', describe(kind, sessionId, card))
+  }
+  const close = (kind: SavedKind, sessionId, outcome: Outcome, picked?, accepted?) => {
+    const card = rt.own(rows(kind), sessionId)
+    if (card === undefined || (card.answering !== undefined && accepted !== card.answering && outcome !== 'removed')) return false
+    delete rows(kind)[sessionId]
+    if (typeof card.callId === 'string') {
+      const target = card.callSessionId ?? sessionId
+      state.closedCards[target] = { ...rt.own(state.closedCards, target), [card.callId]: outcome }
+    }
+    emit('card.closed', { ...describe(kind, sessionId, card), outcome, picked })
+    return true
+  }
+  const closeSession = (sessionId, outcome: Outcome) => {
+    const question = close('question', sessionId, outcome)
+    const view = close('view', sessionId, outcome)
+    return question || view
+  }
+  const move = (from, to) => {
+    for (const kind of ['question', 'view'] as const) {
+      const card = rt.own(rows(kind), from)
+      if (card === undefined) continue
+      if (card.callId && !card.callSessionId) card.callSessionId = from
+      rows(kind)[to] = card
+      delete rows(kind)[from]
+      emit('card.moved', { ...describe(kind, to, card), from })
+    }
+  }
+  const read = (kind: SavedKind, sessionRef, id?) => {
+    const current = rt.dispatch.resolveOwnThread(sessionRef) ?? sessionRef
+    const sessionId = rt.own(rows(kind), sessionRef)?.id === id ? sessionRef : current
+    const card = rt.own(rows(kind), sessionId)
+    if (card === undefined || (id !== undefined && card.id !== id) || card.answering !== undefined) throw stale()
+    return { sessionId, card }
+  }
+
+  async function seen(agent, sessionId, messageId, answerId) {
+    const known = message => message?.id === messageId
+    if (agent.inbox?.nextStep?.some(known) || agent.inbox?.nextTurn?.some(known)) return true
+    for await (const event of rt.eventsBackwards(sessionId, AbortSignal.timeout(5000), Infinity)) {
+      if (event.type === 'user/message' && (event.data?.id === messageId || event.data?.source?.cardAnswerId === answerId)) return true
+    }
+    return false
+  }
+
+  function deliver(kind: SavedKind, from, card, recovering = false): Promise<void> {
+    const { message, picked } = card.answering
+    const current = delivering.get(message.id)
+    if (current !== undefined) return current
+    const run = (async () => {
+      const sessionId = rt.dispatch.resolveOwnThread(from) ?? from
+      await rt.ensureCapabilities(sessionId)
+      const agent = await rt.resolveAgent(sessionId)
+      if (!recovering || !(await seen(agent, sessionId, message.id, message.source.cardAnswerId))) agent.followup(message)
+      await ctx.sessions.flush(agent.session)
+      const held = rt.own(rows(kind), sessionId)?.id === card.id ? sessionId : from
+      if (close(kind, held, 'answered', picked, card.answering)) await rt.save({ required: true })
+    })().finally(() => delivering.delete(message.id))
+    delivering.set(message.id, run)
+    return run
+  }
+
+  async function answerCard({ kind, sessionId: sessionRef, id, answer, requestId, origin }) {
+    if (kind === 'approval') {
+      rt.answerApproval(id, answer)
+      return true
+    }
+    if (kind === 'board') {
+      const result = await rt.answerBoardAsk?.({ id, answer, requestId, origin })
+      if (result === undefined || result.code === 'bot/stale') throw stale()
+      if (result.error !== undefined) throw invalid(result.error)
+      return true
+    }
+    const { sessionId, card } = read(kind, sessionRef, id)
+    if (kind === 'view') {
+      if (answer === null || typeof answer !== 'object') throw invalid('Nothing to send')
+      const checked = validateViewAnswer(card.view, answer.action, answer.values)
+      if (checked.error !== undefined) throw invalid(checked.error)
+    }
+    const reply = kind === 'question' ? questionReply(card, answer) : viewReply(card, answer.action, answer.values)
+    if (reply === undefined) throw invalid('Nothing to send')
+    const message = createUserMessage({ content: [{ type: 'text', text: reply.text }], source: {
+      ...reply.source, cardAnswerId: cardKey(kind, card.id), ...(requestId === undefined ? {} : { rpcId: requestId }),
+    } })
+    const picked = kind === 'question' ? (answer?.selected?.join(', ') || answer?.custom || reply.text) : answer.action
+    card.answering = { message, picked, origin }
+    await rt.save({ required: true })
+    await deliver(kind, sessionId, card)
+    return true
+  }
+
+  async function dismissCard({ kind, sessionId: sessionRef, id }) {
+    const { sessionId } = read(kind, sessionRef, id)
+    close(kind, sessionId, 'dismissed')
+    await rt.save({ required: true })
+    return true
+  }
+
+  const recover = async () => {
+    await rt.load()
+    if (rt.readOnly() !== undefined) return
+    for (const kind of ['question', 'view'] as const) {
+      for (const [sessionId, card] of Object.entries(rows(kind)) as [string, any][]) {
+        if (card.answering?.message?.id === undefined) continue
+        await deliver(kind, sessionId, card, true).catch(error => rt.warn('ds-bot: card answer recovery failed: %s', error))
+      }
+    }
+  }
+
+  Object.assign(rt, {
+    openCard: open, closeCardsForSession: closeSession, moveCards: move, openCards,
+    answerCard, dismissCard, recoverCardAnswers: recover,
+    questionCard: id => openCards().find(entry => entry.kind === 'question' && entry.id === id),
+    promptCards: kind => Object.fromEntries(Object.entries(rows(kind)).filter(([, card]: [string, any]) => card.answering === undefined)),
+    cardEvent: (event, kind: Kind, sessionId, card, fields = {}) => emit(event, { ...describe(kind, sessionId, card), ...fields }),
+  })
+  ctx.effect(() => { void recover().catch(error => rt.warn('ds-bot: card recovery failed: %s', error)) }, 'ds-bot: recover card answers')
+}

@@ -37,9 +37,11 @@ function fakeTeam({ threads = true, load = async () => {} } = {}) {
     findBot: ref => (hasOwn(state.bots, ref) ? state.bots[ref] : Object.values(state.bots).find(bot => bot.name.toLowerCase() === ref.toLowerCase())),
     onSaved: () => () => {},
     dispatch: {
-      sendUser: async input => { sent.push([input.sessionId, input.content[0].text]); requests.push(input.requestId) },
       sendNotice: async input => { delivered.push(input) },
     },
+    sendMessage: async input => { sent.push([input.sessionId, input.content[0].text]); requests.push(input.requestId) },
+    cardEvent: (event, kind, sessionId, ask, detail) => { cardEvents.push({ event, kind, sessionId, ...ask, ...detail }) },
+    save: async () => {},
     openCardThread: threads ? async (botId, cardId) => {
       const bot = state.bots[botId]
       const known = cardThreadSession(bot, cardId)
@@ -54,6 +56,7 @@ function fakeTeam({ threads = true, load = async () => {} } = {}) {
     chatOf: id => id,
   }
   const pushes = []
+  const cardEvents = []
   const delivered = []
   const parts = new Set()
   const owners = { a: { botId: 'a' }, b: { botId: 'b' }, c: { botId: 'c' }, ga: { botId: 'a', roomId: 'r1' }, gb: { botId: 'b', roomId: 'r1' }, xb: { botId: 'b' } }
@@ -70,7 +73,7 @@ function fakeTeam({ threads = true, load = async () => {} } = {}) {
   const notes = notesService(rt)
   const bridge = bridgeService(rt)
   const reply = heard => rt.botReplied(heard)
-  return { state, owners, sent, requests, pushes, delivered, parts, live: rt.live, identity, roster: rosterService(rt), notes, bridge, bridged: () => rt.bridgedTools(), reply, cardNote: note => rt.cardNote(note) }
+  return { state, owners, sent, requests, pushes, cardEvents, delivered, parts, live: rt.live, identity, roster: rosterService(rt), notes, bridge, bridged: () => rt.bridgedTools(), reply, cardNote: note => rt.cardNote(note) }
 }
 
 function host(t, { file, notes: given, wrap = value => value, now = Date.now, config = {}, threads = true, herdr, load, prs = {} } = {}) {
@@ -317,7 +320,7 @@ test('a Bot asks the user with options: the card moves to Review and the pick co
   const asked = h.cards()[0]
   assert.match(asked.notes.at(-1).id, /^n_[0-9a-f]{8}$/)
   assert.deepEqual([asked.status, asked.unread, asked.notes.at(-1)], ['review', true, { id: asked.notes.at(-1).id, at: asked.notes.at(-1).at, by: 'b', text: 'Which **environment**?', options: ['Staging', 'Production'] }])
-  await h.post('note', { id: card.id, text: 'Production' })
+  await h.post('answer', { askId: asked.notes.at(-1).id, answer: 'Production' })
   assert.deepEqual(h.team.sent.at(-1), ['b', `Note on card ${card.id} "Deploy": Production`])
 })
 
@@ -821,14 +824,13 @@ test('a Bot\'s ask, Review and cancel push a short line naming the card; the use
   await h.tool({ action: 'cancel', reason: 'not needed' }, 'c')
   await h.settle()
   assert.deepEqual(h.team.pushes.map(push => push.text), [
-    'Writer · LIFE-782: asks "Fix login": Ship today? (Yes / No)',
     'Writer · LIFE-782: "Fix login" is ready for review: PR #12 is up',
     'Writer · LIFE-782: "Fix login" is ready for review, move it to Done if you accept it: Merged PR #12',
     `Coder · ${h.cards()[1].id}: stopped "Other": not needed`,
   ])
   assert.deepEqual(h.team.pushes[0].cardId, card.id)
   assert.deepEqual(h.team.pushes[0].botId, 'b')
-  assert.deepEqual(h.team.pushes[0].options, ['Yes', 'No'])
+  assert.deepEqual(h.team.cardEvents.filter(event => event.event === 'card.open').map(event => [event.cardId, event.text, event.options]), [[card.id, 'Ship today?', ['Yes', 'No']]])
 })
 
 test('a long card pushes when blocked, and does not spam periodic progress updates', async (t) => {

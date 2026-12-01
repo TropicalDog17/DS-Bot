@@ -47,6 +47,7 @@ function BoardPage({ live, focus, call, close, paneLeft, leaving, prefsSource })
     boardAdd: card => act('add', card),
     boardMove: (id, status) => act('move', { id, status }),
     boardReassign: (id, assignee) => act('reassign', { id, assignee }),
+    boardAnswer: (askId, answer) => act('answer', { askId, answer }),
     boardNote: (id, text, thread?) => act('note', { id, text, ...(thread ?? {}) }),
     boardCancel: (id, reason) => act('cancel', { id, reason }),
     boardSeen: (id, threadId?) => act('seen', { id, ...(threadId === undefined ? {} : { threadId }) }),

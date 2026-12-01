@@ -97,6 +97,7 @@ export interface CapabilityItem {
 }
 
 export interface TeamState {
+  openCardKeys?: string[]
   revision: number
   unchanged?: boolean
   liveKey?: string

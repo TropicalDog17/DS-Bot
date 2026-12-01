@@ -5,6 +5,9 @@ type OpenColumn = typeof openColumns[number]
 type BoardColumn = OpenColumn | 'done'
 
 export interface BoardNote {
+  answerTo?: string
+  id?: string
+  threadId?: string
   at: number
   by?: string
   text: string
@@ -53,7 +56,8 @@ export function boardQuestion(notes: BoardNote[]) {
   const index = notes.findLastIndex(note => Array.isArray(note.options) && note.options.length > 0)
   if (index < 0) return undefined
   const options = notes[index].options ?? []
-  const answer = notes.slice(index + 1).find(note => (note.by === 'user' || note.by === undefined) && options.includes(note.text))
+  const asked = notes[index]
+  const answer = notes.slice(index + 1).find(note => (note.by === 'user' || note.by === undefined) && note.threadId === asked.threadId && (note.answerTo === asked.id && asked.id !== undefined || options.includes(note.text)))
   return { index, options, answer: answer?.text }
 }
 
@@ -72,7 +76,7 @@ const note = (id: string, text: string) => ({ endpoint: 'note', payload: { id, t
 export const boardActions = {
   seen: (id: string) => ({ endpoint: 'seen', payload: { id } } as const),
   note,
-  answer: note,
+  answer: (id: string, askId: string, answer: string) => ({ endpoint: 'answer', payload: { id, askId, answer } } as const),
   move: (id: string, status: BoardColumn) => ({ endpoint: 'move', payload: { id, status } } as const),
   cancel: (id: string, reason?: string) => ({ endpoint: 'cancel', payload: { id, ...(reason === undefined ? {} : { reason }) } } as const),
 }

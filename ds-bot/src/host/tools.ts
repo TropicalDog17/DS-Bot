@@ -699,14 +699,13 @@ export function install(rt) {
       const { card, error } = cardFromArgs(args)
       if (error !== undefined) return error
       const { id: cardId, ...asked } = card
-      state.questions[id] = {
+      rt.openCard('question', id, {
         id: cardId,
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...asked,
         askedAt: Date.now(),
-      }
-      await rt.save()
-      rt.cardShown?.(id, 'question', state.questions[id].question)
+      })
+      await rt.save({ required: true })
       exec.concludeTurn?.()
       return 'The card is on screen; the user\'s answer arrives as their next message.'
     },
@@ -732,15 +731,14 @@ export function install(rt) {
       if (checked.interactive && args.await_reply === false) return 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.'
       const awaitReply = args.await_reply ?? checked.interactive
       if (!awaitReply) return 'The view is on screen.'
-      state.views[id] = {
+      rt.openCard('view', id, {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         title,
         view,
         askedAt: Date.now(),
-      }
-      await rt.save()
-      rt.cardShown?.(id, 'view', title)
+      })
+      await rt.save({ required: true })
       exec.concludeTurn?.()
       return 'The view is on screen; the user\'s answer arrives as their next message.'
     },

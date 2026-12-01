@@ -15,6 +15,7 @@ export function createReplyOrigin({
 }) {
   const origins = new Map()
   const mixed = new Set()
+  const imInputs = new Set()
   const pendingReset = new Set()
   const requests = new Map()
   const resumedOrigins = new Map()
@@ -122,6 +123,7 @@ export function createReplyOrigin({
   function reset(sessionId) {
     origins.delete(sessionId)
     mixed.delete(sessionId)
+    imInputs.delete(sessionId)
   }
 
   function claim(sessionId, entry) {
@@ -202,7 +204,8 @@ export function createReplyOrigin({
       forgetRequest(rpcId)
       if (entry === undefined) drop(sessionId)
       else {
-        reset(sessionId)
+        if (!imInputs.has(sessionId)) mixed.delete(sessionId)
+        imInputs.add(sessionId)
         claim(sessionId, entry)
       }
     } else if (source?.kind === REPLY_KIND || !groupPost) {
@@ -236,6 +239,7 @@ export function createReplyOrigin({
   function clear() {
     origins.clear()
     mixed.clear()
+    imInputs.clear()
     pendingReset.clear()
     requests.clear()
     resumedOrigins.clear()

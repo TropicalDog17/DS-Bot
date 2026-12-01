@@ -3,6 +3,7 @@ import { defineTool } from '../host/tool-schema.ts'
 import { dshHomeOf } from '../host/folders.ts'
 import { textOf } from '../host/text.ts'
 import { pathOfLink } from '../host/file-view.ts'
+import { openAsks } from './asks.ts'
 import { ACTIONS, BOT_STATUSES, createBoard, isOpen } from './cards.ts'
 import { NOTE_MAX, USER, isBlankNote, noteLengthError, noteText, titleOf } from './card-fields.ts'
 import { LEVELS, createLive, levelOf } from './live.ts'
@@ -96,6 +97,44 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     return result
   }
 
+  const asksOf = cards => Object.values(cards).flatMap(openAsks)
+  const change = async (mutate, picked?) => {
+    let events
+    const result = await store.change(async data => {
+      const before = new Map(asksOf(data.cards).map(ask => [ask.id, ask]))
+      const result = await mutate(data)
+      if (result?.error !== undefined) return result
+      const after = new Map(asksOf(data.cards).map(ask => [ask.id, ask]))
+      events = []
+      for (const [id, ask] of before) {
+        if (after.has(id)) continue
+        const card = data.cards[ask.cardId]
+        const reply = card?.notes?.at(-1)
+        const replied = reply?.by === USER && reply.threadId === ask.threadId && reply.id !== id
+        const outcome = picked?.id === id ? 'answered' : replied ? 'replied' : !isOpen(card) ? 'removed' : 'expired'
+        events.push({ event: 'card.closed', ask, outcome, ...(outcome === 'answered' ? { picked: picked.answer } : {}) })
+      }
+      for (const [id, ask] of after) if (!before.has(id)) events.push({ event: 'card.open', ask })
+      return result
+    })
+    if (result.error === undefined) {
+      await notes.boardSaved?.(events ?? [])
+    }
+    return result
+  }
+
+  async function answerAsk({ id, answer, requestId, origin }) {
+    if (typeof id !== 'string' || id === '') return { error: 'This card is already closed', code: 'bot/stale' }
+    const rid = requestId ?? notes.requestId?.(origin)
+    const result = await change(data => {
+      const ask = asksOf(data.cards).find(entry => entry.id === id)
+      if (ask === undefined) return { error: 'This card is already closed', code: 'bot/stale' }
+      if (!ask.options.includes(answer)) return { error: 'Choose an option on the card', code: 'bot/invalid' }
+      return board.user.note(data.cards, ask.cardId, answer, { threadId: ask.threadId, answerTo: ask.id })
+    }, { id, answer })
+    return runUser(result, { requestId: rid, showError: true })
+  }
+
   const tool = defineTool({
     name: 'board',
     description: 'The user\'s work board, shared by the whole team. Put every piece of work on it so the user sees it without asking: open when you take it (or hand it to another Bot with a brief), update as it moves (status, progress, a PR link), complete with a one-line result (the card waits in Review for the user to accept it), cancel with a reason. When you need the user to decide, ask with a question and the options: the card shows them as buttons and the pick comes back as a note. note passes something on to a card\'s assignee. Works from any chat. show lists the board.',
@@ -134,7 +173,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       const files = call.action === 'complete' ? takePresented(typeof call.id === 'string' && call.id.trim() !== '' ? call.id.trim() : owner.cardId) : []
       const finish = call.action === 'complete' || call.action === 'cancel'
         || (call.action === 'update' && FINISHED_STATUS.has(call.status))
-      const result = await store.change(data => settleWaits(data, board.bot(data.cards, call.action, owner.botId, owner.roomId, call, { sessionId, unmerged, imOrigin, files }), { finish }))
+      const result = await change(data => settleWaits(data, board.bot(data.cards, call.action, owner.botId, owner.roomId, call, { sessionId, unmerged, imOrigin, files }), { finish }))
       if (result.error !== undefined) return result.error
       const after = await run(result.card, result.effects)
       return [result.said, after?.said, board.line(result.card, owner.botId)].filter(Boolean).join('\n')
@@ -191,7 +230,6 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
             cardId: card.id,
             botId: card.assignee,
             text: effect.text,
-            ...(Array.isArray(effect.options) && effect.options.length > 0 ? { options: effect.options } : {}),
           }))
             .catch(error => warn('ds-bot-board: push for %s failed: %s', card.id, error))
           if (waitForPush) await sent
@@ -210,7 +248,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     const roomId = sent?.where === 'group' ? payload.roomId : undefined
     const cardId = sent?.where === 'card' ? payload.cardId : undefined
     const saved = sent?.error === undefined
-      ? await store.change(data => board.user.sent(data.cards, card.id, {
+      ? await change(data => board.user.sent(data.cards, card.id, {
         botId: payload.botId, roomId, cardId, since, requestId: sent?.requestId,
         ...(payload.threadId === undefined ? {} : { threadId: payload.threadId }),
       }))
@@ -254,7 +292,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     return { cards, bots, readOnly, trace, live: working, revision, liveKey: liveCache.key }
   }
   const view = () => viewSnapshot()
-  async function handle(endpoint, payload) {
+  async function handle(endpoint, payload, origin = 'web') {
     const body = payload !== null && typeof payload === 'object' ? payload : {}
     await roster.ready()
     switch (endpoint) {
@@ -275,20 +313,22 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
         return { value: cards[id] }
       }
       case 'add':
-        return runUser(await store.change(data => board.user.add(data.cards, { title: body.title, key: body.key, project: body.project, url: body.url, assignee: body.assignee, status: body.status, brief: body.brief })))
+        return runUser(await change(data => board.user.add(data.cards, { title: body.title, key: body.key, project: body.project, url: body.url, assignee: body.assignee, status: body.status, brief: body.brief })))
       case 'move':
-        return runUser(await store.change(data => settleWaits(data, board.user.move(data.cards, String(body.id ?? ''), String(body.status ?? '')), { finish: FINISHED_STATUS.has(String(body.status ?? '')) })))
+        return runUser(await change(data => settleWaits(data, board.user.move(data.cards, String(body.id ?? ''), String(body.status ?? '')), { finish: FINISHED_STATUS.has(String(body.status ?? '')) })))
       case 'reassign':
-        return runUser(await store.change(data => settleWaits(data, board.user.reassign(data.cards, String(body.id ?? ''), body.assignee))))
+        return runUser(await change(data => settleWaits(data, board.user.reassign(data.cards, String(body.id ?? ''), body.assignee))))
       case 'trace': {
         const trace = String(body.trace ?? '')
         if (!LEVELS.includes(trace)) return { error: 'Unknown level.', code: 'board/refused' }
-        return store.change((data) => { data.settings = { ...data.settings, trace }; return {} })
+        return change((data) => { data.settings = { ...data.settings, trace }; return {} })
       }
       case 'seen':
-        return store.change(data => board.user.seen(data.cards, String(body.id ?? ''), typeof body.threadId === 'string' ? body.threadId : undefined))
+        return change(data => board.user.seen(data.cards, String(body.id ?? ''), typeof body.threadId === 'string' ? body.threadId : undefined))
       case 'cancel':
-        return runUser(await store.change(data => settleWaits(data, board.user.cancel(data.cards, String(body.id ?? ''), body.reason), { finish: true })))
+        return runUser(await change(data => settleWaits(data, board.user.cancel(data.cards, String(body.id ?? ''), body.reason), { finish: true })))
+      case 'answer':
+        return answerAsk({ id: body.askId, answer: body.answer, requestId: undefined, origin })
       case 'note':
         return userNote(String(body.id ?? ''), body.text, undefined, {
           ...(typeof body.threadId === 'string' ? { threadId: body.threadId } : {}),
@@ -307,8 +347,16 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     const after = await run(result.card, result.effects, { requestId })
     return showError && after?.error !== undefined ? after : result
   }
+  async function replyToAsk(askId, text, requestId) {
+    const result = await change(data => {
+      const ask = asksOf(data.cards).find(entry => entry.id === askId)
+      if (ask === undefined) return { error: 'This card is already closed', code: 'bot/stale' }
+      return board.user.note(data.cards, ask.cardId, text, { threadId: ask.threadId, answerTo: ask.id })
+    })
+    return runUser(result, { requestId, showError: true })
+  }
   async function userNote(id, text, requestId?, threadRef?) {
-    const result = await store.change(data => board.user.note(data.cards, id, text, threadRef))
+    const result = await change(data => board.user.note(data.cards, id, text, threadRef))
     return runUser(result, { requestId, showError: true })
   }
 
@@ -354,7 +402,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       if (closed.length > 0) {
         if (EXIT_NONZERO.test(outputText.trim())) return
         const panes = new Set(closed)
-        await store.change(draft => {
+        await change(draft => {
           if (disposed || !dropWaits(draft, wait => wait.botId === owner.botId && panes.has(wait.pane))) {
             return { error: 'No matching wait.' }
           }
@@ -366,7 +414,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       if (created === undefined) return
       const { pane, terminal } = created
       const { botId, cardId } = owner
-      await store.change(draft => {
+      await change(draft => {
         const previous = draft.owned?.[pane]
         if (disposed || (previous !== undefined && (terminal === undefined || previous.terminal === terminal))) {
           return { error: 'The pane was not registered.' }
@@ -389,7 +437,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     const ids = panesIn(command)
     if (ids.length === 0) return
     const cardId = cardOfSession(sessionId)
-    if (cardId !== undefined) await store.change(data => board.panes(data.cards, cardId, ids))
+    if (cardId !== undefined) await change(data => board.panes(data.cards, cardId, ids))
   }
 
   const respond = (result) => {
@@ -397,9 +445,9 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     return { ok: true, value: result?.value ?? view() }
   }
 
-  async function call(endpoint, payload) {
+  async function call(endpoint, payload, origin) {
     let result
-    try { result = await handle(endpoint, payload) } catch (error) { result = { error: error?.message ?? String(error), code: 'board/failed' } }
+    try { result = await handle(endpoint, payload, origin) } catch (error) { result = { error: error?.message ?? String(error), code: 'board/failed' } }
     return respond(result)
   }
 
@@ -418,6 +466,10 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     },
   })
   const disposers = [
+    notes.onBoardAsks?.({
+      read: () => asksOf(store.read().cards),
+      answer: answerAsk,
+    }),
     notes.onCardStatus?.(cardId => {
       const cards = store.read().cards
       return Object.hasOwn(cards, cardId) ? isOpen(cards[cardId]) : undefined
@@ -434,7 +486,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       const trace = live.kept({ ...reply, cardId }, level())
       const files = takePresented(cardId)
       const copy = async () => {
-        const result = await store.change(data => board.mirror(data.cards, {
+        const result = await change(data => board.mirror(data.cards, {
           ...reply, cardId, files,
           hasThread: id => notes.hasCardThread?.({ botId: reply.botId, cardId: id }),
           ...(trace === undefined ? {} : { trace }),
@@ -453,15 +505,15 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       void notePanes(session?.id, event).catch(error => warn('ds-bot-board: noting a herdr pane failed: %s', error))
     }),
     ctx.on?.('agent/assistant-stream', ({ agent, frame }: any = {}) => live.onFrame(agent?.id, frame)),
-    notes.onCardNote?.(async ({ cardId, text, requestId }) => {
+    notes.onCardNote?.(async ({ cardId, text, requestId, askId }) => {
       const cards = store.read().cards
       if (typeof cardId !== 'string' || !Object.hasOwn(cards, cardId)) return false
       const line = noteText(text)
       if (isBlankNote(line)) return { error: 'Write a note first.' }
       const error = noteLengthError(line)
       if (error !== undefined) return { error }
-      const result = await userNote(cardId, line, requestId)
-      return result.error === undefined
+      const result = askId === undefined ? await userNote(cardId, line, requestId) : await replyToAsk(askId, line, requestId)
+      return result.error === undefined ? true : askId === undefined ? false : { error: result.error }
     }),
     roster.addRoutingPart?.(() => openCardsDigest()),
     systemPrompt?.section?.({ name: 'ds-bot-board-rules', order: RULES_ORDER, interpolate: false, text: context => rulesFor(context?.agent?.id) }),
@@ -575,11 +627,11 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
         if (disposed) break
         if (states.some(state => state !== 'MERGED')) {
           const of = wanted => urls.filter((_url, index) => states[index] === wanted)
-          const waiting = await store.change(data => (disposed ? { error: 'The board is disposed.' } : board.mergeWait(data.cards, card.id, { open: of('OPEN'), closed: of('CLOSED'), unread: of(undefined) })))
+          const waiting = await change(data => (disposed ? { error: 'The board is disposed.' } : board.mergeWait(data.cards, card.id, { open: of('OPEN'), closed: of('CLOSED'), unread: of(undefined) })))
           if (waiting.error === undefined) await run(waiting.card, waiting.effects, { waitForPush: true })
           continue
         }
-        const result = await store.change(data => {
+        const result = await change(data => {
           if (disposed) return { error: 'The board is disposed.' }
           const currentUrls = prsOf(data.cards[card.id]?.links)
           if (currentUrls.some(url => !urls.includes(url))) return { error: 'The card has unchecked PRs.' }
@@ -605,7 +657,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     if (disposed) return []
     const alerts = sweep(store.read().cards, { now: now(), hasBot: id => roster.bot(id) !== undefined, nameOf, stuckMs: config.stuckMs, reviewMs: config.reviewMs })
     if (alerts.length === 0) return []
-    const saved = await store.change((data) => {
+    const saved = await change((data) => {
       if (disposed) return { error: 'The board is disposed.' }
       for (const { card, kind } of alerts) {
         if (data.cards[card.id] !== undefined) data.cards[card.id].alerted = { kind, updatedAt: card.updatedAt }
@@ -633,7 +685,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     }
     const done = []
     for (const { card, step } of steps) {
-      const saved = await store.change((draft) => {
+      const saved = await change((draft) => {
         const current = draft.cards[card.id]
         if (disposed || current === undefined || current.updatedAt !== card.updatedAt) return { error: 'The card moved.' }
         if (step === 'clear') delete current.idle

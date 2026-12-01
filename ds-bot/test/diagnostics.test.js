@@ -218,6 +218,7 @@ function turnsHost() {
     switchJobs: () => [],
     userWrote() {},
   }
+  rt.closeCardsForSession = () => false
   installTurns(rt)
   let seq = 0
   const emit = (id, type, data, session) => listener(session ?? { id }, { type, seq: ++seq, data })

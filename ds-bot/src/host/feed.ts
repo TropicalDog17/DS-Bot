@@ -41,6 +41,11 @@ export function install(rt) {
   rt.publishFeed = (event, data) => {
     if (listening()) publish(event, data)
   }
+  rt.feedTap((event, data) => {
+    if (event !== 'card.open' || data.botId === undefined) return
+    const { kind, key, id, sessionId, roomId, botId, card } = data
+    rt.mobileNotice(botId, { kind, key, cardId: card.cardId ?? id, sessionId, roomId, title: rt.roomOf(roomId)?.name, text: card.question ?? card.title ?? card.tool ?? card.text })
+  })
 
   let liveTimer
   const live = () => {

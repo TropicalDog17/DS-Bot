@@ -544,6 +544,7 @@ function turnsHost() {
     switchJobs: () => [],
     userWrote() {},
   }
+  rt.closeCardsForSession = () => false
   installTurns(rt)
   let seq = 0
   const emit = (id, type, data) => listener({ id }, { type, seq: ++seq, data })
@@ -1116,6 +1117,7 @@ function earlierParts(events) {
     chatOf: () => 'b2',
     resolveAgent: async id => ({ session: { id, seq: 3 } }),
   }
+  rt.moveCards = () => {}
   installParts(rt)
   return rt
 }
