@@ -72,6 +72,16 @@ const gm = (s, senderId, text, { mentioned = true, chat = { key: 'g1', kind: 'gr
   chat, sender: { id: senderId, name: `User ${senderId}` }, text, mentioned, ...extra,
 })
 
+async function waitForSend(s, matches) {
+  const deadline = performance.now() + 2000
+  for (;;) {
+    const entry = s.fake.sent.find(matches)
+    if (entry !== undefined) return entry
+    assert.ok(performance.now() < deadline, 'Expected IM send did not arrive')
+    await delay(5)
+  }
+}
+
 test('two concurrent syncs start exactly one adapter', async (t) => {
   const s = await start()
   t.after(s.stop)
@@ -192,7 +202,8 @@ test('outbound: assistant text and member lines go out; hidden turns, user and s
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'member spoke' })
   s.rt.logRoom(room, { who: 'User', text: 'user spoke' })
   s.rt.logRoom(room, { who: 'DS Bot', kind: 'notice', reason: 'x', text: 'nope' })
-  await s.flush()
+  await s.rt.save()
+  await waitForSend(s, entry => entry.text === '**Writer**: member spoke')
   assert.equal(s.fake.sent.length, 2)
   assert.equal(s.fake.sent[1].text, '**Writer**: member spoke')
   assert.equal(s.fake.sent[1].chat.key, 'g1')
@@ -302,7 +313,7 @@ test('a bare number answers the newest card, which can be an approval after a qu
     { agent: { id: 'a' }, toolName: 'bash', reason: 'run it', signal: new AbortController().signal },
     () => new Promise(() => {}),
   )
-  await s.flush()
+  await waitForSend(s, entry => entry.text?.includes('asks for approval: bash'))
   await dm(s, 'u1', '2')
   assert.equal((await racing)[0], 'rejected', 'the newer approval card takes the number')
   assert.ok(s.rt.state.questions.a !== undefined, 'the older question stays open')
@@ -676,7 +687,7 @@ test('a file presented in an IM turn goes to that chat as a document, after the 
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Here it is.' }] } })
   s.emitEvent('a', 'deliverables/presented', { turn: 1, callId: 'c1', files: [{ path }] })
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Done.' }] } })
-  await s.flush()
+  await waitForSend(s, entry => entry.text === 'Done.')
   assert.deepEqual(s.fake.sent.map(entry => entry.text ?? entry.file), ['Here it is.', 'APP-INTEGRATION-782.md', 'Done.'])
   assert.equal(s.fake.files[0].chat.key, 'dm-u1')
   assert.equal(Buffer.from(s.fake.files[0].data).toString(), '# Plan\n')
@@ -1983,9 +1994,7 @@ test('questions, approvals, secrets and views without an IM origin forward to th
   s.emitEvent('b', 'user/message', { source: { kind: 'web' }, content: [{ type: 'text', text: 'from web' }] })
   s.rt.openCard('question', 'b', { id: 'qw-worker', question: 'Deploy to prod?', options: [{ label: 'Yes' }, { label: 'No' }] })
   await s.rt.save()
-  await s.flush()
-  const qCard = s.fake.sent.find(entry => entry.buttons?.[0]?.data === 'q:qw-worker:0')
-  assert.ok(qCard, 'worker question card forwarded to Main Bot direct chat')
+  const qCard = await waitForSend(s, entry => entry.buttons?.[0]?.data === 'q:qw-worker:0')
   assert.equal(qCard.chat.key, 'dm-u1')
   assert.match(qCard.text, /Writer asks: Deploy to prod\?/)
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:qw-worker:0', messageId: 1 })
@@ -1994,9 +2003,7 @@ test('questions, approvals, secrets and views without an IM origin forward to th
   // Worker Bot (b) triggers an approval with no IM origin.
   s.fake.sent.length = 0
   const decision = s.fireApprovals({ agent: { id: 'b' }, toolName: 'bash', reason: 'run migration', signal: new AbortController().signal }, () => new Promise(() => {}))
-  await s.flush()
-  const aCard = s.fake.sent.find(entry => entry.buttons?.[0]?.data.startsWith('a:'))
-  assert.ok(aCard, 'worker approval card forwarded to Main Bot direct chat')
+  const aCard = await waitForSend(s, entry => entry.buttons?.[0]?.data.startsWith('a:'))
   assert.equal(aCard.chat.key, 'dm-u1')
   assert.match(aCard.text, /Writer asks for approval: bash/)
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: aCard.buttons[0].data, messageId: 2 })
@@ -2009,9 +2016,10 @@ test('questions, approvals, secrets and views without an IM origin forward to th
   s.rt.cardEvent('card.open', 'secret', 'b', secret)
   s.rt.openCard('view', 'b', { id: 'v-worker', title: 'Release checklist', view: { type: 'text', text: 'Check staging' } })
   await s.rt.save()
-  await s.flush()
-  assert.ok(s.fake.sent.some(entry => entry.chat.key === 'dm-u1' && entry.text.includes('PROD_TOKEN')))
-  assert.ok(s.fake.sent.some(entry => entry.chat.key === 'dm-u1' && entry.text.includes('Release checklist')))
+  const secretCard = await waitForSend(s, entry => entry.text?.includes('PROD_TOKEN'))
+  const viewCard = await waitForSend(s, entry => entry.text?.includes('Release checklist'))
+  assert.equal(secretCard.chat.key, 'dm-u1')
+  assert.equal(viewCard.chat.key, 'dm-u1')
 })
 
 test('board ask push sends inline buttons and pressing one records the choice on the card', async (t) => {
