@@ -2374,6 +2374,24 @@ test('a forum group binds to the account\'s Bot and talks in a home topic of its
   assert.equal(s.prompts.length, prompts + 1)
 })
 
+test('a bare number in the forum home topic is a message; a number in reply to the card answers it', async (t) => {
+  const { s } = await forumStart(t)
+  await gm(s, 'u1', '/start', { chat: FORUM })
+  await gm(s, 'u1', 'status?', { chat: inTopic(100), mentioned: false })
+  s.imTurn('a')
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'How many?', multiSelect: true, options: [{ label: 'one' }, { label: 'two' }] })
+  await s.rt.save()
+  await s.flush()
+  const cardAt = s.fake.sent.findIndex(sent => /How many\?/.test(sent.text ?? ''))
+  assert.ok(cardAt >= 0, 'the card reaches the home topic')
+  s.prompts.length = 0
+  await gm(s, 'u1', '2', { chat: inTopic(100), mentioned: false })
+  assert.ok(s.rt.state.questions.a !== undefined, 'a bare number leaves the card open')
+  assert.deepEqual(s.prompts.map(prompt => prompt.content[0].text), ['2'])
+  await gm(s, 'u1', '1 2', { chat: inTopic(100), mentioned: false, replyTo: cardAt + 1 })
+  assert.equal(s.rt.state.questions.a, undefined, 'a number in reply to the card answers it')
+})
+
 test('board pushes go to one forum topic per project instead of the direct chat', async (t) => {
   const { s } = await forumStart(t)
   await dm(s, 'u1', 'hi')
