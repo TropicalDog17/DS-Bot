@@ -55,9 +55,11 @@ export function addWait(waits: Record<string, any>, { pane, until, botId, roomId
   return { wait, replaced: earlier !== undefined }
 }
 
-// Interactive agents in herdr often settle to `idle` (or leave `done` before the next
-// poll), so waiting for `done` also matches `idle`.
-const matchesUntil = (until, status) => until.includes(status) || (status === 'idle' && until.includes('done'))
+// Interactive agents in herdr often settle to `idle` or `done` interchangeably (or leave
+// one state before the next poll), so waiting for either settled state matches both.
+const SETTLED_STATES = new Set(['idle', 'done'])
+const matchesUntil = (until, status) =>
+  until.includes(status) || (SETTLED_STATES.has(status) && until.some(state => SETTLED_STATES.has(state)))
 
 // A pane without an agent never gets to done, idle or blocked: the agent ended (or never
 // started) and left a shell, so after ARM_MS in that state the Bot is woken as well.
@@ -110,7 +112,7 @@ export function createPaneWaits({ store, herdr, notes, now = Date.now, identity,
     description: 'Wait for the agent in a herdr pane to finish, stop or need input, without holding your turn. Call it once you handed the work to the pane, then end your turn: when the pane gets to one of the states you name, you are woken in this conversation with what it shows. The wait is kept by DS Bot, so a restart or a new part of your chat does not lose it. stop: true ends your wait on that pane.',
     parameters: {
       pane: { type: 'string', required: true, description: 'The herdr pane id, like w1:p1T' },
-      until: { type: 'array', items: { type: 'string', enum: WAIT_STATES }, description: `States to wake on; omit for the default (${WAIT_STATES.join(', ')}). done: it finished a task (also wakes on idle once it stops working); idle: it waits for a prompt; blocked: it needs input or approval` },
+      until: { type: 'array', items: { type: 'string', enum: WAIT_STATES }, description: `States to wake on; omit for the default (${WAIT_STATES.join(', ')}). done and idle both wake once the agent stops working; blocked: it needs input or approval` },
       note: { type: 'string', description: 'What to do once it is over, in one line; it comes back with the wake' },
       stop: { type: 'boolean', description: 'true ends your wait on this pane' },
       release: { type: 'boolean', description: 'true: you are done with this pane; DS Bot closes it once nothing runs in it' },

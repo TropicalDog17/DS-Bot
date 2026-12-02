@@ -303,7 +303,7 @@ export function createBoard({ roster, now = Date.now }) {
     const text = pushFor(action, before, card, nameOf)
     if (text !== undefined) {
       effects.push({ kind: 'push', text })
-      if (isOpen(card) && !effects.some(effect => effect.kind === 'close')) card.pushedAt = at
+      if (isOpen(card) && action !== 'complete' && !effects.some(effect => effect.kind === 'close')) card.pushedAt = at
     }
     return result
   }
@@ -548,10 +548,12 @@ export function createBoard({ roster, now = Date.now }) {
           reportOf(card, `is finished (${nameOf(self)}) and waits in Review until ${waitsFor}: ${result}`, self, sessionId, { files })))
       }
       delete card.waitsMerge
+      delete card.pushedAt
+      delete card.idle
       card.need = ACCEPT_NEED
       logStep(card, self)
       touch(card)
-      return withPush('complete', outcome(card, `Finished ${label(card)}: "${result}". It waits in Review for the user to accept it; only the user moves it to Done.`, [...closeOf(card), ...reportOf(card, `is finished (${nameOf(self)}) and waits in Review for the user to accept it: ${result}`, self, sessionId, { files })]))
+      return withPush('complete', outcome(card, `Finished ${label(card)}: "${result}". It waits in Review for the user to accept it; only the user moves it to Done.`, reportOf(card, `is finished (${nameOf(self)}) and waits in Review for the user to accept it: ${result}`, self, sessionId, { files })))
     },
     cancel(cards, self, _roomId, args, { sessionId }: any = {}) {
       const card = pick(cards, args.id, self)
