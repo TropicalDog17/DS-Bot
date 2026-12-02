@@ -93,7 +93,7 @@ function host(t, { file, notes: given, wrap = value => value, now = Date.now, co
   const emit = (name, ...args) => listeners[name]?.(...args)
   const sections = new Map()
   const systemPrompt = { section: (section) => { sections.set(section.name, section); return () => { sections.delete(section.name) } } }
-  const gh = { state: async url => (Object.hasOwn(prs, url) ? prs[url] : 'MERGED') }
+  const gh = { state: async url => (Object.hasOwn(prs, url) ? prs[url] : 'MERGED'), accounts: async () => ['mine', 'work'] }
   const notes = wrap(given ?? team.notes)
   const handle = install(ctx, { file: boardFile, adoptMs: -1, waitPollMs: -1, mergePollMs: -1, ...config }, { ...team, notes, ...(herdr ? { herdr } : {}), tools, connection, systemPrompt, store: openBoardStore(boardFile), prs: gh, now })
   t.after(() => handle.dispose())
@@ -1298,14 +1298,40 @@ test('PR addresses and gh states', async () => {
   assert.deepEqual(prsOf([{ url: 'https://github.com/o/r/pull/1' }, 'https://github.com/o/r/pull/1#top', undefined, { url: 'https://example.com' }]), ['https://github.com/o/r/pull/1'])
   assert.equal(ghBinary({ gh: '/opt/gh' }), '/opt/gh')
   const calls = []
-  const answers = [{ ok: true, stdout: '{"state":"MERGED"}' }, { ok: false, stdout: '' }, { ok: true, stdout: '{"state":"DRAFT"}' }]
+  const signedOut = { ok: false, stdout: '' }
+  const answers = [{ ok: true, stdout: '{"state":"MERGED"}' }, { ok: false, stdout: '' }, signedOut, { ok: true, stdout: '{"state":"DRAFT"}' }, signedOut]
   const gh = createPrs({ binary: 'gh', exec: async (file, args) => { calls.push([file, ...args]); return answers.shift() } })
   assert.equal(await gh.state('https://github.com/o/r/pull/3/files'), 'MERGED')
   assert.deepEqual(calls[0], ['gh', 'pr', 'view', 'https://github.com/o/r/pull/3', '--json', 'state'])
   assert.equal(await gh.state('https://github.com/o/r/pull/3'), undefined)
+  assert.deepEqual(calls[2], ['gh', 'auth', 'status', '--json', 'hosts'])
   assert.equal(await gh.state('https://github.com/o/r/pull/3'), undefined)
   assert.equal(await gh.state('https://example.com'), undefined)
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 5)
+})
+
+test('a PR the active gh account cannot see is read as the next signed-in account, which then reads that owner first', async () => {
+  const url = 'https://github.com/org/r/pull/82'
+  const hosts = { hosts: { 'github.com': [
+    { state: 'success', active: true, login: 'mine' },
+    { state: 'success', active: false, login: 'work' },
+    { state: 'error', active: false, login: 'broken' },
+  ] } }
+  const calls = []
+  const exec = async (file, args, env) => {
+    calls.push([args.join(' '), env?.GH_TOKEN])
+    if (args[0] === 'auth' && args[1] === 'status') return { ok: true, stdout: JSON.stringify(hosts) }
+    if (args[0] === 'auth' && args[1] === 'token') return { ok: true, stdout: `token-${args[3]}\n` }
+    return env?.GH_TOKEN === 'token-work' ? { ok: true, stdout: '{"state":"MERGED"}' } : { ok: false, stdout: '' }
+  }
+  const gh = createPrs({ exec })
+  assert.deepEqual(await gh.accounts(), ['mine', 'work'])
+  calls.length = 0
+  assert.equal(await gh.state(url), 'MERGED')
+  assert.deepEqual(calls.filter(([, token]) => token !== undefined).map(([, token]) => token), ['token-mine', 'token-work'])
+  calls.length = 0
+  assert.equal(await gh.state('https://github.com/org/r/pull/83'), 'MERGED')
+  assert.deepEqual(calls, [['auth token -u work', undefined], [`pr view https://github.com/org/r/pull/83 --json state`, 'token-work']])
 })
 
 test('a card in progress that nothing runs for nudges its Bot, then tells the user, once each', async (t) => {
@@ -1494,7 +1520,8 @@ test('a PR closed without merging, or one gh cannot read, is said on the card an
   await h.handle.mergeOnce();
   [card] = h.cards()
   assert.equal(card.mergeIssue, 'unread')
-  assert.match(card.need, /^gh could not read \[o\/r#7\]/)
+  assert.match(card.need, /^gh could not read \[o\/r#7\]\(\S+\) as mine or work \(/)
+  assert.match(h.team.pushes.at(-1).text, /cannot read o\/r#7 as mine or work, the card stays in Review$/)
   assert.equal(pushes(), count + 1)
   await h.handle.mergeOnce()
   assert.equal(pushes(), count + 1)

@@ -665,7 +665,8 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
         if (disposed) break
         if (states.some(state => state !== 'MERGED')) {
           const of = wanted => urls.filter((_url, index) => states[index] === wanted)
-          const waiting = await change(data => (disposed ? { error: 'The board is disposed.' } : board.mergeWait(data.cards, card.id, { open: of('OPEN'), closed: of('CLOSED'), unread: of(undefined) })))
+          const tried = states.includes(undefined) ? await prs.accounts?.().catch(() => []) ?? [] : []
+          const waiting = await change(data => (disposed ? { error: 'The board is disposed.' } : board.mergeWait(data.cards, card.id, { open: of('OPEN'), closed: of('CLOSED'), unread: of(undefined), tried })))
           if (waiting.error === undefined) await run(waiting.card, waiting.effects, { waitForPush: true })
           continue
         }
