@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { REPLY_KIND, SOURCE_KIND } from './constants.ts'
+import { SOURCE_KIND } from './constants.ts'
 
 // DSH context informs a turn without asking anything.
 const CONTEXT_FORMS = new Set(['snapshot', 'catalog', 'instructions', 'notice'])
@@ -14,7 +14,6 @@ export function createReplyOrigin({
   savedCarries, save, warn, botOfSession,
 }) {
   const origins = new Map()
-  const mixed = new Map<string, { by: 'im' | 'other', chat?: any }>()
   const pendingReset = new Set()
   const requests = new Map()
   const resumedOrigins = new Map()
@@ -113,34 +112,25 @@ export function createReplyOrigin({
       && sameChat(earlier, entry) && earlier.binding === entry.binding
   }
 
-  function drop(sessionId, brokenBy: 'im' | 'other' = 'im') {
-    const previous = origins.get(sessionId)
+  function drop(sessionId) {
     origins.delete(sessionId)
-    const current = mixed.get(sessionId)
-    if (current?.by !== 'im') {
-      mixed.set(sessionId, brokenBy === 'im' ? { by: 'im' } : { by: 'other', chat: previous ?? current?.chat })
-    }
     for (const [token, active] of activeOn) if (active === sessionId) release(token)
   }
 
   function reset(sessionId) {
     origins.delete(sessionId)
-    mixed.delete(sessionId)
   }
 
   function claim(sessionId, entry) {
     const { connId, chatKey, senderId } = entry
-    if (sessionId === undefined || connId === undefined || mixed.has(sessionId)) return
+    if (sessionId === undefined || connId === undefined) return
     const previous = origins.get(sessionId)
-    if (previous !== undefined && !sameChat(previous, entry)) {
-      drop(sessionId)
-      return
-    }
+    const samePrevious = previous !== undefined && sameChat(previous, entry)
     for (const [token, held] of heldEntries()) {
       if (activeOn.get(token) === sessionId && !sameChat(held, entry)) release(token)
     }
     const binding = Object.hasOwn(entry, 'binding') ? entry.binding : bindingOf(connection(connId), chatKey)
-    const ready = entry.ready ?? previous?.ready
+    const ready = entry.ready ?? (samePrevious ? previous.ready : undefined)
     origins.set(sessionId, { connId, chatKey, senderId, binding, ready })
   }
 
@@ -155,7 +145,7 @@ export function createReplyOrigin({
     const entry = heldOf(token)
     if (entry === undefined) return
     claim(sessionId, entry)
-    if (!mixed.has(sessionId)) activeOn.set(token, sessionId)
+    activeOn.set(token, sessionId)
   }
 
   function detach(sessionId) {
@@ -205,16 +195,7 @@ export function createReplyOrigin({
       const entry = requests.get(rpcId)
       forgetRequest(rpcId)
       if (entry === undefined) drop(sessionId)
-      else {
-        const mix = mixed.get(sessionId)
-        if (mix?.by === 'other') {
-          if (mix.chat === undefined || sameChat(mix.chat, entry)) mixed.delete(sessionId)
-          else mixed.set(sessionId, { by: 'im' })
-        }
-        claim(sessionId, entry)
-      }
-    } else if (source?.kind === REPLY_KIND || !groupPost) {
-      drop(sessionId, 'other')
+      else claim(sessionId, entry)
     }
   }
 
@@ -243,7 +224,6 @@ export function createReplyOrigin({
 
   function clear() {
     origins.clear()
-    mixed.clear()
     pendingReset.clear()
     requests.clear()
     resumedOrigins.clear()

@@ -201,10 +201,11 @@ test('claim, drop, hold, carry and release follow the turn lifecycle', () => {
 
   const invalidated = origin.carry('a')
   origin.drop('a')
-  origin.claim('a', claim)
   assert.equal(origin.of('a'), undefined)
   origin.onEvent('b', replyWith(invalidated))
   assert.equal(origin.of('b'), undefined)
+  origin.claim('a', claim)
+  assert.deepEqual(origin.of('a'), route)
 
   origin.reset('a')
   origin.reset('b')
