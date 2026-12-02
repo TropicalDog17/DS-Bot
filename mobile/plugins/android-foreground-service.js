@@ -11,7 +11,7 @@ function configureManifest(manifest) {
   AndroidConfig.Permissions.ensurePermissions(manifest, PERMISSIONS)
   const app = AndroidConfig.Manifest.getMainApplicationOrThrow(manifest)
   const services = app.service ??= []
-  const attributes = { 'android:name': SERVICE, 'android:exported': 'false', 'android:foregroundServiceType': 'dataSync', 'android:stopWithTask': 'true' }
+  const attributes = { 'android:name': SERVICE, 'android:exported': 'false', 'android:foregroundServiceType': 'dataSync', 'android:stopWithTask': 'false' }
   const existing = services.find(service => service.$['android:name'] === SERVICE)
   if (existing) Object.assign(existing.$, attributes)
   else services.push({ $: attributes })

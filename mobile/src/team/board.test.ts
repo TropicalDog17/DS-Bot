@@ -72,6 +72,7 @@ test('board actions send note, move, cancel and seen payloads and answer a quest
   }
   for (const action of [
     boardActions.note('review', 'Please check again.\nThanks!'),
+    boardActions.note('review', 'After the demo', { id: 'ask-1', threadId: 'n-root', at: 1, text: 'Ship?', options: ['Yes', 'No'] }),
     boardActions.move('review', 'done'),
     boardActions.cancel('review', 'Superseded'),
     boardActions.cancel('review'),
@@ -82,6 +83,7 @@ test('board actions send note, move, cancel and seen payloads and answer a quest
   }
   assert.deepEqual(requests, [
     { endpoint: 'board', payload: { endpoint: 'note', payload: { id: 'review', text: 'Please check again.\nThanks!' } } },
+    { endpoint: 'board', payload: { endpoint: 'note', payload: { id: 'review', text: 'After the demo', askId: 'ask-1', threadId: 'n-root' } } },
     { endpoint: 'board', payload: { endpoint: 'move', payload: { id: 'review', status: 'done' } } },
     { endpoint: 'board', payload: { endpoint: 'cancel', payload: { id: 'review', reason: 'Superseded' } } },
     { endpoint: 'board', payload: { endpoint: 'cancel', payload: { id: 'review' } } },

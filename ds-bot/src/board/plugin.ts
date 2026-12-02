@@ -374,11 +374,16 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
           return { error: String(error?.message ?? error), code: error?.code }
         }
       }
-      case 'note':
+      case 'note': {
+        if (typeof body.askId === 'string') {
+          const replied = await answerAsk({ id: body.askId, answer: body.text, requestId: undefined, origin, fromReply: true })
+          if (replied.code !== 'bot/stale') return replied
+        }
         return userNote(String(body.id ?? ''), body.text, undefined, {
           ...(typeof body.threadId === 'string' ? { threadId: body.threadId } : {}),
           ...(Number.isInteger(body.rootIndex) ? { rootIndex: body.rootIndex } : {}),
         })
+      }
       case 'pane':
         return readPane(String(body.id ?? ''), String(body.pane ?? ''))
       case 'file':
@@ -665,7 +670,8 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
         if (disposed) break
         if (states.some(state => state !== 'MERGED')) {
           const of = wanted => urls.filter((_url, index) => states[index] === wanted)
-          const waiting = await change(data => (disposed ? { error: 'The board is disposed.' } : board.mergeWait(data.cards, card.id, { open: of('OPEN'), closed: of('CLOSED'), unread: of(undefined) })))
+          const tried = states.includes(undefined) ? await prs.accounts?.().catch(() => []) ?? [] : []
+          const waiting = await change(data => (disposed ? { error: 'The board is disposed.' } : board.mergeWait(data.cards, card.id, { open: of('OPEN'), closed: of('CLOSED'), unread: of(undefined), tried })))
           if (waiting.error === undefined) await run(waiting.card, waiting.effects, { waitForPush: true })
           continue
         }

@@ -798,16 +798,17 @@ test('a file presented in a Web turn is not sent to IM', async (t) => {
   assert.equal(s.fake.sent.length, 0)
 })
 
-test('reply origin: another source in the same turn withdraws the IM origin', async (t) => {
+test('reply origin: another source in the same turn keeps the IM origin', async (t) => {
   const s = await start()
   t.after(s.stop)
   await pairedConn(s)
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
   s.emitEvent('a', 'user/message', { source: { kind: 'peer', from: 'b' }, content: [{ type: 'text', text: 'also this' }] })
+  s.fake.sent.length = 0
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'reply' }] } })
   await s.flush()
-  assert.equal(s.fake.sent.length, 0, 'a mixed turn sends nothing')
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'reply']])
 })
 
 test('reply origin: harness context added after the IM message keeps the chat', async (t) => {
@@ -1090,7 +1091,7 @@ test('reply origin: a stale card answered in a race does not claim the chat for 
   assert.equal(s.fake.sent.length, stale, 'the stale answer did not claim the chat')
 })
 
-test('mixed IM chats cannot reclaim the same turn, and the next turn starts clean', async t => {
+test('the Telegram chat that wrote last in a turn gets its reply, and the next turn starts clean', async t => {
   const s = await start()
   t.after(s.stop)
   const { conn } = await pairedConn(s)
@@ -1099,12 +1100,20 @@ test('mixed IM chats cannot reclaim the same turn, and the next turn starts clea
   s.imTurn('a')
   await dm(s, 'u2', 'second')
   s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'to u2' }] } })
   await dm(s, 'u1', 'third')
   s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'to u1' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await waitForSend(s, entry => entry.text === 'to u1')
+  assert.deepEqual(s.fake.sent.filter(x => x.text.startsWith('to ')).map(x => [x.chat.key, x.text]), [['dm-u2', 'to u2'], ['dm-u1', 'to u1']])
   s.fake.sent.length = 0
-  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'mixed' }] } })
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: 'web:next' } })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'web turn' }] } })
   await s.flush()
-  assert.equal(s.fake.sent.length, 0)
+  assert.deepEqual(s.fake.sent, [], 'a turn the web starts stays in the app')
   await dm(s, 'u1', 'fresh')
   s.imTurn('a')
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'clean' }] } })
@@ -1112,7 +1121,7 @@ test('mixed IM chats cannot reclaim the same turn, and the next turn starts clea
   assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['dm-u1', 'clean']])
 })
 
-test('a fresh Telegram steer reclaims its chat after web input in the same turn', async (t) => {
+test('web input in a Telegram turn keeps sending to that Telegram chat', async (t) => {
   const s = await start()
   t.after(s.stop)
   await pairedConn(s)
@@ -1125,10 +1134,10 @@ test('a fresh Telegram steer reclaims its chat after web input in the same turn'
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Telegram response' }] } })
   s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
   await waitForSend(s, entry => entry.text === 'Telegram response')
-  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Telegram response']])
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Web response'], ['dm-u1', 'Telegram response']])
 })
 
-test('a second Telegram chat cannot reclaim a turn that web input mixed', async (t) => {
+test('a second Telegram chat that writes after web input gets the reply', async (t) => {
   const s = await start()
   t.after(s.stop)
   const { conn } = await pairedConn(s)
@@ -1141,11 +1150,11 @@ test('a second Telegram chat cannot reclaim a turn that web input mixed', async 
   s.fake.sent.length = 0
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'answers u1 and u2' }] } })
   s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
-  await s.rt.save()
-  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [])
+  await waitForSend(s, entry => entry.text === 'answers u1 and u2')
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['dm-u2', 'answers u1 and u2']])
 })
 
-test('the original Telegram chat cannot reclaim a turn after web input and a second Telegram chat mixed it', async (t) => {
+test('the original Telegram chat gets the reply when it writes last after web input and a second chat', async (t) => {
   const s = await start()
   t.after(s.stop)
   const { conn } = await pairedConn(s)
@@ -1160,11 +1169,11 @@ test('the original Telegram chat cannot reclaim a turn after web input and a sec
   s.fake.sent.length = 0
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'answers u1 and u2' }] } })
   s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
-  await s.rt.save()
-  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [])
+  await waitForSend(s, entry => entry.text === 'answers u1 and u2')
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['dm-u1', 'answers u1 and u2']])
 })
 
-test('a Web question answer cannot inherit a previous IM destination', async t => {
+test('a question answered on the web inside a Telegram turn still answers on Telegram', async t => {
   const s = await start()
   t.after(s.stop)
   await pairedConn(s)
@@ -1172,9 +1181,9 @@ test('a Web question answer cannot inherit a previous IM destination', async t =
   s.imTurn('a')
   s.emitEvent('a', 'user/message', { source: { kind: 'user-question-reply', callId: 'c1', outcome: 'answered' } })
   s.fake.sent.length = 0
-  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'private answer' }] } })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'follow-up' }] } })
   await s.flush()
-  assert.equal(s.fake.sent.length, 0)
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['dm-u1', 'follow-up']])
 })
 
 test('a send that keeps answering 5xx keeps an exhausted send for manual retry while the queue moves on', async (t) => {
@@ -1365,7 +1374,7 @@ test('reply origin: a mid-turn part switch keeps delivering the resumed turn bac
   assert.deepEqual(fake.sent.map(job => [job.chat.key, job.text]), [['dm-u1', 'finished after pause fallback']])
 })
 
-test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, and group folder switch keeps delivering room lines', async (t) => {
+test('reply origin: overflow switch keeps IM origin, also after web input, and group folder switch keeps delivering room lines', async (t) => {
   const s = await startSwitchHarness(t, { cwd: id => (id === 'r1' ? '/tmp/stale-group-dir' : undefined) })
   const { rt, fake, prompts, agentOf, emitEvent, preStep, fireRequestError, waitHandoff, setIdleGate, setCreateGate, conn } = s
 
@@ -1405,10 +1414,10 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   assert.ok(handoff3)
   emitEvent(part3, 'turn/start', { turn: 1 })
   emitEvent(part3, 'user/message', { source: handoff3.source, content: handoff3.content })
-  emitEvent(part3, 'assistant/message', { turn: 1, message: { content: [{ type: 'text', text: 'must stay internal' }] } })
+  emitEvent(part3, 'assistant/message', { turn: 1, message: { content: [{ type: 'text', text: 'recovered after web steer' }] } })
   emitEvent(part3, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   await delay(30)
-  assert.deepEqual(fake.sent, [])
+  assert.deepEqual(fake.sent.map(job => [job.chat.key, job.text]), [['dm-u1', 'recovered after web steer']])
 
   await fake.handlers.onMessage({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, text: 'late mixed task' })
   const req3 = prompts.at(-1)?.requestId
@@ -1430,10 +1439,10 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   assert.ok(handoff4)
   emitEvent(part4, 'turn/start', { turn: 1 })
   emitEvent(part4, 'user/message', { source: handoff4.source, content: handoff4.content })
-  emitEvent(part4, 'assistant/message', { turn: 1, message: { content: [{ type: 'text', text: 'late mixed stays internal' }] } })
+  emitEvent(part4, 'assistant/message', { turn: 1, message: { content: [{ type: 'text', text: 'recovered after late web steer' }] } })
   emitEvent(part4, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   await delay(30)
-  assert.deepEqual(fake.sent, [])
+  assert.deepEqual(fake.sent.map(job => [job.chat.key, job.text]), [['dm-u1', 'recovered after late web steer']])
 
   rt.state.im.connections[conn.id].chats.g1 = { kind: 'group', title: 'Group One', target: { roomId: 'r1' }, at: 1 }
   await rt.save()
@@ -1490,12 +1499,12 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   emitEvent(roomPart3, 'turn/start', { turn: 2 })
   emitEvent(roomPart3, 'user/message', {
     source: { kind: 'bot', form: 'relay', role: 'post', exchangeId: 'e-room-web', senderName: 'Writer', senderSessionId: 'b', roomId: 'r1' },
-    content: [{ type: 'text', text: 'must not leak after web takeover' }],
+    content: [{ type: 'text', text: 'still reaches the group after web input' }],
   })
-  rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'must not leak after web takeover' })
+  rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'still reaches the group after web input' })
   emitEvent(roomPart3, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  await rt.save()
-  assert.deepEqual(fake.sent, [])
+  await waitForSend(s, entry => entry.text === '**Writer**: still reaches the group after web input')
+  assert.deepEqual(fake.sent.map(job => [job.chat.key, job.text]), [['g1', '**Writer**: still reaches the group after web input']])
 
   rt.state.im.connections[conn.id].chats.g2 = { kind: 'group', title: 'Group Two', target: { roomId: 'r1' }, at: 1 }
   await rt.save()
@@ -1560,10 +1569,10 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   emitEvent(roomPart5, 'turn/end', { turn: 2, reason: { kind: 'aborted' } })
   emitEvent(roomPart5, 'turn/start', { turn: 3 })
   emitEvent(roomPart5, 'user/message', { source: roomHandoff5.source, content: roomHandoff5.content })
-  rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'must not leak after pendingReset web takeover' })
+  rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'the handed-off g1 work still answers g1' })
   emitEvent(roomPart5, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
-  await rt.save()
-  assert.deepEqual(fake.sent, [])
+  await waitForSend(s, entry => entry.text === '**Writer**: the handed-off g1 work still answers g1')
+  assert.deepEqual(fake.sent.map(job => [job.chat.key, job.text]), [['g1', '**Writer**: the handed-off g1 work still answers g1']])
 
   await fake.handlers.onMessage({ chat: { key: 'g1', kind: 'group', title: 'Group One' }, sender: { id: 'u1', name: 'U1' }, text: 'start fourth group work', mentioned: true })
   const gReq4 = prompts.at(-1)?.requestId
@@ -2225,6 +2234,26 @@ test('board ask push sends inline buttons and pressing one records the choice on
   assert.match(s.fake.sent[beforeStale].text, /already answered/)
 })
 
+test('a board ask reaches the home chat after the user last wrote on the web', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  delete s.rt.state.prefs.pushSurface
+  s.rt.state.surfaceUse = { b: 'web' }
+  await s.rt.save()
+  await s.flush()
+  s.fake.sent.length = 0
+
+  const ask = { id: 'n_2', title: 'Deploy', text: 'Ship now?', cardId: 'c_2', botId: 'b', options: ['Yes', 'No'] }
+  s.rt.cardEvent('card.open', 'board', undefined, ask)
+  await s.rt.save()
+  const askMsg = await waitForSend(s, entry => entry.text?.includes('Ship now?'))
+  assert.equal(askMsg.chat.key, 'dm-u1')
+})
+
 test('learning skill and AGENTS.md proposals forward to IM with Approve/Decline buttons and reply-to revise', async (t) => {
   const s = await start()
   t.after(s.stop)
@@ -2343,6 +2372,24 @@ test('a forum group binds to the account\'s Bot and talks in a home topic of its
   assert.equal(s.prompts.length, prompts, 'other topics need a mention')
   await gm(s, 'u1', 'hey bot', { chat: inTopic(9558) })
   assert.equal(s.prompts.length, prompts + 1)
+})
+
+test('a bare number in the forum home topic is a message; a number in reply to the card answers it', async (t) => {
+  const { s } = await forumStart(t)
+  await gm(s, 'u1', '/start', { chat: FORUM })
+  await gm(s, 'u1', 'status?', { chat: inTopic(100), mentioned: false })
+  s.imTurn('a')
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'How many?', multiSelect: true, options: [{ label: 'one' }, { label: 'two' }] })
+  await s.rt.save()
+  await s.flush()
+  const cardAt = s.fake.sent.findIndex(sent => /How many\?/.test(sent.text ?? ''))
+  assert.ok(cardAt >= 0, 'the card reaches the home topic')
+  s.prompts.length = 0
+  await gm(s, 'u1', '2', { chat: inTopic(100), mentioned: false })
+  assert.ok(s.rt.state.questions.a !== undefined, 'a bare number leaves the card open')
+  assert.deepEqual(s.prompts.map(prompt => prompt.content[0].text), ['2'])
+  await gm(s, 'u1', '1 2', { chat: inTopic(100), mentioned: false, replyTo: cardAt + 1 })
+  assert.equal(s.rt.state.questions.a, undefined, 'a number in reply to the card answers it')
 })
 
 test('board pushes go to one forum topic per project instead of the direct chat', async (t) => {

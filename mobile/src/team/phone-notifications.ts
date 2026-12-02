@@ -3,9 +3,10 @@ import { AppState, NativeModules } from 'react-native'
 import * as Notifications from 'expo-notifications'
 import { onPrefsChange, readPrefs, writePrefs } from '../store.ts'
 import { t } from '../ui/i18n.ts'
+import type { ChatTarget } from '../screens/TeamList.tsx'
 import { useTeam } from './context.tsx'
 import {
-  cardNotification, messageNotification, notificationSwitchState, selectNotifications, type PhoneNotification, type NotificationTarget,
+  cardNotification, chatReadBy, messageNotification, notificationSwitchState, selectNotifications, type PhoneNotification, type NotificationTarget,
 } from './notifications.ts'
 
 const CHANNEL = 'dsbot-team-updates'
@@ -64,12 +65,22 @@ export function usePhoneNotifications(hostId: string) {
   const { team, onFeed } = useTeam()
   const enabled = useRef(false)
   const closed = useRef(new Set<string>())
-  const withdraw = async (key: string) => {
-    const id = `dsbot:${hostId}:${key}`
+  const withdrawId = async (id: string) => {
     await Promise.allSettled([
       Notifications.cancelScheduledNotificationAsync(id),
       Notifications.dismissNotificationAsync(id),
     ])
+  }
+  const withdraw = (key: string) => withdrawId(`dsbot:${hostId}:${key}`)
+  const withdrawRead = async (chat: ChatTarget) => {
+    const requests = await Promise.all([
+      Notifications.getPresentedNotificationsAsync().then(items => items.map(item => item.request)),
+      Notifications.getAllScheduledNotificationsAsync(),
+    ]).then(groups => groups.flat()).catch(() => [])
+    for (const request of requests) {
+      const { hostId: owner, cardKey, target } = (request.content.data ?? {}) as { hostId?: unknown; cardKey?: unknown; target?: { kind?: unknown; id?: unknown } }
+      if (owner === hostId && cardKey === undefined && target?.kind === chat.kind && target.id === chat.id) void withdrawId(request.identifier)
+    }
   }
 
   useEffect(() => {
@@ -136,6 +147,11 @@ export function usePhoneNotifications(hostId: string) {
         closed.current.add(data.key)
         if (closed.current.size > 500) closed.current.delete(closed.current.values().next().value!)
         void withdraw(data.key)
+        return
+      }
+      const read = chatReadBy(event, data)
+      if (read !== undefined) {
+        void withdrawRead(read)
         return
       }
       if (event !== 'notice') return

@@ -2,8 +2,9 @@ import { HANDOFF_ACK } from './constants.ts'
 import type { Surface } from './send-policy.ts'
 
 export function pushSurfaces(kind: string, preference: string | undefined, last: Surface | undefined): Surface[] {
+  if (kind === 'board') return ['im', 'phone']
   const preferred = preference === 'phone' ? 'phone' : preference === 'telegram' ? 'im' : last ?? 'phone'
-  if (kind === 'question' || kind === 'approval' || kind === 'board' || kind === 'secret') {
+  if (kind === 'question' || kind === 'approval' || kind === 'secret') {
     return preferred === 'phone' ? ['phone'] : [preferred, 'phone']
   }
   return [preferred]

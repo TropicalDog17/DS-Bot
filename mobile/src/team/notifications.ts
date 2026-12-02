@@ -37,6 +37,15 @@ export function messageNotification(boot: string, value: unknown): PhoneNotifica
   }
 }
 
+// The user wrote in this chat, on the phone or anywhere else, so its earlier replies are read.
+export function chatReadBy(event: string, value: unknown): ChatTarget | undefined {
+  const data = value as { botId?: unknown; roomId?: unknown; item?: { kind?: unknown }; line?: { botId?: unknown; kind?: unknown } } | null
+  if (event === 'message' && data?.item?.kind === 'user' && typeof data.botId === 'string' && data.botId !== '') return { kind: 'bot', id: data.botId }
+  if ((event === 'room.line' || event === 'thread.line') && typeof data?.roomId === 'string' && data.roomId !== ''
+    && data.line !== undefined && data.line.botId === undefined && data.line.kind === undefined) return { kind: 'room', id: data.roomId }
+  return undefined
+}
+
 export function cardNotification(value: unknown): PhoneNotification | undefined {
   const notice = value as { key?: string; kind?: string; botId?: string; roomId?: string; name?: string; title?: string; text?: string; cardId?: string; rootSeq?: number } | null
   if (typeof notice?.key !== 'string' || typeof notice.kind !== 'string' || notice.kind === 'view') return undefined

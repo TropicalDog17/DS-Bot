@@ -123,8 +123,9 @@ function CardDetail({ card, nameOf, canWrite, busy, notice, error, onAction }: {
   const editable = canWrite && open
   const links = boardLinks(card)
 
+  const openAsk = question !== undefined && question.answer === undefined ? notes[question.index] : undefined
   const send = async () => {
-    if (await onAction(boardActions.note(card.id, draft))) setDraft('')
+    if (await onAction(boardActions.note(card.id, draft, openAsk))) setDraft('')
   }
   const openLink = async (url: string) => {
     setLinkError(false)

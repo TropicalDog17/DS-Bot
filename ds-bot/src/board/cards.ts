@@ -835,7 +835,7 @@ export function createBoard({ roster, now = Date.now }) {
     delete card.mergeMisses
     return withPush('merged', outcome(card, undefined, told ? [] : reportOf(card, `is merged and waits in Review for the user to accept it: ${card.result}`)))
   }
-  const mergeWait = (cards, id, { open = [], closed = [], unread = [] } = {}) => {
+  const mergeWait = (cards, id, { open = [], closed = [], unread = [], tried = [] } = {}) => {
     const card = own(cards, id)
     if (card === undefined || card.status !== 'review' || card.waitsMerge !== true) return { error: 'No card waits for a merge.' }
     const misses = unread.length > 0 ? Math.min((card.mergeMisses ?? 0) + 1, MERGE_MISSES) : 0
@@ -852,13 +852,14 @@ export function createBoard({ roster, now = Date.now }) {
       return outcome(card)
     }
     card.mergeIssue = issue
+    const asAccounts = tried.length === 0 ? 'with any gh account' : `as ${tried.join(' or ')}`
     card.need = issue === 'closed'
       ? `${names(closed)} ${closed.length === 1 ? 'was' : 'were'} closed without merging. Reopen and merge ${closed.length === 1 ? 'it' : 'them'}, send a note with what to do instead, or move the card to Done if you accept it.`
-      : `gh could not read ${names(unread)} (not signed in, or no access), so the card stays in Review. Merge ${unread.length === 1 ? 'it' : 'them'}, then move the card to Done.`
+      : `gh could not read ${names(unread)} ${asAccounts} (not signed in, or no access), so the card stays in Review. Merge ${unread.length === 1 ? 'it' : 'them'}, then move the card to Done.`
     touch(card)
     const what = issue === 'closed'
       ? `"${card.title}": ${closed.map(prName).join(', ')} closed without merging, the card stays in Review`
-      : `"${card.title}": cannot read ${unread.map(prName).join(', ')}, the card stays in Review`
+      : `"${card.title}": cannot read ${unread.map(prName).join(', ')} ${asAccounts}, the card stays in Review`
     return outcome(card, undefined, [{ kind: 'push', text: pushText(card, nameOf(card.assignee), what) }])
   }
 

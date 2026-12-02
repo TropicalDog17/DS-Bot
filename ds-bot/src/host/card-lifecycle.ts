@@ -48,7 +48,7 @@ export function install(rt) {
     delete rows(kind)[sessionId]
     if (typeof card.callId === 'string' && (outcome !== 'answered' || card.askedBy !== undefined)) {
       const target = card.callSessionId ?? sessionId
-      state.closedCards[target] = { ...rt.own(state.closedCards, target), [card.callId]: outcome === 'answered' ? 'replied' : outcome }
+      state.closedCards[target] = { ...rt.own(state.closedCards, target), [card.callId]: outcome }
     }
     emit('card.closed', { ...describe(kind, sessionId, card), outcome, picked })
     return true

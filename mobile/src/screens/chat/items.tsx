@@ -146,7 +146,7 @@ export const Item = memo(function Item({ item, p, flat, maxWidth, inRoom, sessio
     return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{t('{name} {event}', { name: item.name ?? t('a Bot'), event: label })}</Text>
   }
   if (item.kind === 'closed') {
-    const badge = t(item.closed === 'replied' ? 'Answered by message' : 'Dismissed')
+    const badge = t({ answered: 'Answered', replied: 'Answered by message' }[item.closed ?? ''] ?? 'Dismissed')
     const prompt = item.question?.question ?? item.title ?? ''
     return (
       <View style={[styles.settledCard, { backgroundColor: p.card, borderColor: p.line }]}>

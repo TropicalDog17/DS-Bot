@@ -71,7 +71,10 @@ export function boardLinks(card: BoardCard) {
   })
 }
 
-const note = (id: string, text: string) => ({ endpoint: 'note', payload: { id, text } } as const)
+const note = (id: string, text: string, ask?: BoardNote) => ({
+  endpoint: 'note',
+  payload: { id, text, ...(ask?.id === undefined ? {} : { askId: ask.id }), ...(ask?.threadId === undefined ? {} : { threadId: ask.threadId }) },
+} as const)
 
 export const boardActions = {
   seen: (id: string) => ({ endpoint: 'seen', payload: { id } } as const),

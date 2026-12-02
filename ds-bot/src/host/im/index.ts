@@ -744,15 +744,24 @@ export function install(rt) {
   }
   const sendCardReply = async (conn, chat, body) => sendText(conn, { key: chat.key, kind: chat.kind, title: chat.title }, body)
 
-  const newestOpenCard = (conn, chatKey) => {
+  const newestOpenCard = (conn, chatKey, messageId?) => {
     const data = runtimes.get(conn.id)?.data
     if (data === undefined) return undefined
     for (const [cardKey, entries] of (Object.entries(data.cards) as [string, any[]][]).reverse()) {
       if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('b:') && !cardKey.startsWith('l:')) continue
-      const entry = entries.find(item => item.chatKey === chatKey && item.answer === undefined)
+      const entry = entries.find(item => item.chatKey === chatKey && item.answer === undefined
+        && (messageId === undefined || String(item.messageId) === messageId))
       if (entry !== undefined) return { cardKey, entry }
     }
     return undefined
+  }
+  const cardForNumber = (conn, msg) => {
+    if (msg.replyTo !== undefined && msg.replyTo !== null) {
+      const replied = newestOpenCard(conn, msg.chat.key, String(msg.replyTo))
+      if (replied !== undefined) return replied
+    }
+    if (msg.chat.kind === 'group' && !msg.mentioned) return undefined
+    return newestOpenCard(conn, msg.chat.key)
   }
 
   const roomRequests = new Map()
@@ -879,7 +888,7 @@ export function install(rt) {
   const answerByNumber = async (conn, msg, body) => {
     if (!NUMBERS.test(body)) return false
     const picked = body.trim().split(/\s+/).map(Number)
-    const held = newestOpenCard(conn, msg.chat.key)
+    const held = cardForNumber(conn, msg)
     if (held !== undefined && held.cardKey.startsWith('q:')) {
       const found = questionById(held.cardKey.slice(2))
       if (found === undefined) return false

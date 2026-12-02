@@ -36,8 +36,8 @@ account is in it:
 - **What the user writes.** In the home topic and in project topics no @mention is needed. A reply
   to a pushed line is a note on that card, as in the direct chat: it goes to the board, else to the
   card's thread, else to the Main Bot, which is told what card the message is about. Any other
-  message in a project topic goes to the Main Bot, which is told the project; a number answers the
-  latest open question there. General and other topics need an @mention, and the answer goes back
+  message in a project topic goes to the Main Bot, which is told the project; a number answers an
+  open card only in reply to it. General and other topics need an @mention, and the answer goes back
   to the topic it came from.
 - **A deleted topic.** A send to a topic Telegram no longer has goes to General, and DS Bot
   forgets the topic. The next line makes a new one.
