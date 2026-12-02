@@ -2,11 +2,10 @@ import { useEffect, useRef } from 'react'
 import { AppState, NativeModules } from 'react-native'
 import * as Notifications from 'expo-notifications'
 import { onPrefsChange, readPrefs, writePrefs } from '../store.ts'
-import type { ChatTarget } from '../screens/TeamList.tsx'
 import { t } from '../ui/i18n.ts'
 import { useTeam } from './context.tsx'
 import {
-  messageNotification, notificationSwitchState, pendingNotifications, selectNotifications, type PhoneNotification,
+  cardNotification, messageNotification, notificationSwitchState, selectNotifications, type PhoneNotification, type NotificationTarget,
 } from './notifications.ts'
 
 const CHANNEL = 'dsbot-team-updates'
@@ -64,7 +63,14 @@ export async function setPhoneNotifications(enabled: boolean, linked: boolean): 
 export function usePhoneNotifications(hostId: string) {
   const { team, onFeed } = useTeam()
   const enabled = useRef(false)
-  const pending = useRef<{ hostId: string; seen: Set<string> } | undefined>(undefined)
+  const closed = useRef(new Set<string>())
+  const withdraw = async (key: string) => {
+    const id = `dsbot:${hostId}:${key}`
+    await Promise.allSettled([
+      Notifications.cancelScheduledNotificationAsync(id),
+      Notifications.dismissNotificationAsync(id),
+    ])
+  }
 
   useEffect(() => {
     let generation = 0
@@ -108,10 +114,14 @@ export function usePhoneNotifications(hostId: string) {
     const selected = selectNotifications(events, {
       enabled: enabled.current, background: AppState.currentState === 'background', seen,
     })
-    for (const { title, body, target } of selected) {
+    for (const { title, body, target, cardKey } of selected) {
+      if (cardKey !== undefined && closed.current.has(cardKey)) continue
       void Notifications.scheduleNotificationAsync({
-        content: { title, body, data: { hostId, target } },
+        ...(cardKey === undefined ? {} : { identifier: `dsbot:${hostId}:${cardKey}` }),
+        content: { title, body, data: { hostId, target, ...(cardKey === undefined ? {} : { cardKey }) } },
         trigger: { channelId: CHANNEL },
+      }).then(() => {
+        if (cardKey !== undefined && closed.current.has(cardKey)) void withdraw(cardKey)
       }).catch(() => {})
     }
   }
@@ -120,9 +130,16 @@ export function usePhoneNotifications(hostId: string) {
 
   useEffect(() => {
     const seen = new Set<string>()
+    closed.current.clear()
     return onFeed?.((event, data, boot) => {
+      if (event === 'card.closed' && typeof data?.key === 'string') {
+        closed.current.add(data.key)
+        if (closed.current.size > 500) closed.current.delete(closed.current.values().next().value!)
+        void withdraw(data.key)
+        return
+      }
       if (event !== 'notice') return
-      const message = messageNotification(boot, data)
+      const message = cardNotification(data) ?? messageNotification(boot, data)
       if (message === undefined) return
       delivery.current([message], seen)
       seen.add(message.key)
@@ -131,21 +148,26 @@ export function usePhoneNotifications(hostId: string) {
   }, [onFeed, hostId])
 
   useEffect(() => {
-    if (team === null) return
-    const events = pendingNotifications(team)
-    if (pending.current?.hostId !== hostId) {
-      pending.current = { hostId, seen: new Set(events.map(event => event.key)) }
-      return
-    }
-    delivery.current(events, pending.current.seen)
-    for (const event of events) pending.current.seen.add(event.key)
-  }, [team, hostId])
+    if (team?.openCardKeys === undefined) return
+    const open = new Set(team.openCardKeys)
+    void Promise.all([
+      Notifications.getPresentedNotificationsAsync().then(items => items.map(item => item.request)),
+      Notifications.getAllScheduledNotificationsAsync(),
+    ]).then(groups => {
+      for (const request of groups.flat()) {
+        const { hostId: owner, cardKey } = request.content.data ?? {}
+        if (owner === hostId && typeof cardKey === 'string' && !open.has(cardKey)) void withdraw(cardKey)
+      }
+    }).catch(() => {})
+  }, [team?.openCardKeys, hostId])
 }
 
-export function notificationDestination(value: unknown): { hostId: string; target: ChatTarget } | undefined {
-  const data = value as { hostId?: unknown; target?: { kind?: unknown; id?: unknown } } | null
+export function notificationDestination(value: unknown): { hostId: string; target: NotificationTarget } | undefined {
+  const data = value as { hostId?: unknown; target?: { kind?: unknown; id?: unknown; rootSeq?: unknown } } | null
   if (typeof data?.hostId !== 'string' || typeof data.target?.id !== 'string' || data.target.id === '') return undefined
   const { kind, id } = data.target
-  if (kind !== 'bot' && kind !== 'room') return undefined
+  if (kind !== 'bot' && kind !== 'room' && kind !== 'board') return undefined
+  const root = data.target?.rootSeq
+  if (kind === 'room' && typeof root === 'number' && Number.isInteger(root)) return { hostId: data.hostId, target: { kind, id, rootSeq: root } }
   return { hostId: data.hostId, target: { kind, id } }
 }

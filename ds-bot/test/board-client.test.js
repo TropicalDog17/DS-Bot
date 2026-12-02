@@ -285,8 +285,8 @@ test('the watch marks the Board button and shows one notice per new answer while
   const answered = (at, extra = {}) => card('k', 'active', { title: 'Fix login', key: 'LIFE-782', unread: true, notes: [{ at, by: 'b', text: 'ok' }], ...extra })
   let state = { cards: { k: answered(1) }, bots }
   const on = seat()
-  const timers = []
-  const live = boardWatch(on, { first: state, call: async () => state, setTimer: (fn, ms) => { timers.push(ms); return timers.length }, clearTimer: () => {} })
+  let receive
+  const live = boardWatch(on, { first: state, call: async () => state, subscribe: listener => { receive = listener; return () => { receive = undefined } } })
   assert.deepEqual(on.marks.at(-1), ['board', true])
   assert.equal(on.alerts.length, 0)
   await live.refresh()
@@ -301,22 +301,23 @@ test('the watch marks the Board button and shows one notice per new answer while
   assert.equal(live.focus(), 'k')
   assert.equal(live.focus(), null)
   const off = live.opened()
-  assert.ok(timers.at(-1) < timers[0])
   state = { cards: { k: answered(3) }, bots }
   await live.refresh()
   assert.equal(on.alerts.length, 1)
-  const open = timers.at(-1)
   state = { cards: { k: answered(3, { awaiting: { botId: 'b', since: 3 } }) }, bots }
-  await live.refresh()
-  assert.equal(timers.at(-1), 1000)
+  receive('live', {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(live.source.getSnapshot().cards.k.awaiting, { botId: 'b', since: 3 })
   state = { cards: { k: answered(3) }, bots }
-  await live.refresh()
-  assert.equal(timers.at(-1), open)
+  receive('board.changed', {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.source.getSnapshot().cards.k.awaiting, undefined)
   off()
   state = { cards: { k: answered(3, { unread: undefined }) }, bots }
   await live.refresh()
   assert.deepEqual(on.marks.at(-1), ['board', false])
   live.stop()
+  assert.equal(receive, undefined)
   assert.equal(replyNotice(card('x', 'todo', { title: 'Viết báo cáo', assignee: 'b', notes: [] }), bots), 'Coder replied on Viết báo cáo')
 })
 
@@ -406,10 +407,11 @@ test('the Board\'s own lines name a card by its key, not by its note line', () =
 test('a Bot\'s card links follow the board: a tap opens the Board on the card, and a rename redraws', async () => {
   const on = seat()
   const tags = []
+  let receive
   let view = { cards: { c_bcd80b5f: card('c_bcd80b5f', 'active', { key: 'LIFE-782', title: 'Fix login' }) }, bots: [] }
   const stop = installBoardPage(on, {
     call: async () => view,
-    watchMs: 1,
+    subscribe: listener => { receive = listener; return () => { receive = undefined } },
     cardTags: (entry) => { tags.push(entry); return () => {} },
   })
   await settle()
@@ -422,7 +424,8 @@ test('a Bot\'s card links follow the board: a tap opens the Board on the card, a
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(redraws, 0)
   view = { cards: { c_bcd80b5f: card('c_bcd80b5f', 'active', { key: 'LIFE-900', title: 'Fix login' }) }, bots: [] }
-  await new Promise(resolve => setTimeout(resolve, 20))
+  receive('board.changed', {})
+  await settle()
   assert.equal(redraws, 1)
   assert.equal(botText.link('c_bcd80b5f · LIFE-900'), `[LIFE-900](${CARD_LINK_ORIGIN}c_bcd80b5f)`)
   botText.open('c_bcd80b5f')
@@ -462,17 +465,17 @@ test('a Bot\'s question shows its options as buttons; a tap sends the pick, whic
   const roster = { byId: { b: bot }, bots: [bot], board: { cards: {} } }
   const asking = card('k', 'review', { assignee: 'b', notes: [
     { at: now - 2000, by: 'user', text: 'deploy?' },
-    { at: now - 1000, by: 'b', text: 'Which **environment**?', options: ['Staging', 'Production'] },
+    { id: 'ask1', at: now - 1000, by: 'b', text: 'Which **environment**?', options: ['Staging', 'Production'] },
     { at: now - 500, by: 'b', text: 'Waiting for your pick.' },
   ] })
   const sent = []
-  const actions = { boardNote: (id, text) => { sent.push([id, text]); return Promise.resolve() } }
+  const actions = { boardAnswer: (id, text) => { sent.push([id, text]); return Promise.resolve() } }
   const tree = { type: CardDetail, props: { card: asking, roster, actions }, children: [] }
   const buttons = all(tree, 'bt-board-option')
   assert.deepEqual(plain(buttons.map(text)), ['Staging', 'Production'])
   assert.equal(buttons.some(button => button.props.disabled), false)
   buttons[1].props.onClick()
-  assert.deepEqual(sent, [['k', 'Production']])
+  assert.deepEqual(sent, [['ask1', 'Production']])
   const answered = { ...asking, notes: [...asking.notes, { at: now, by: 'user', text: 'Production' }] }
   const after = all({ type: CardDetail, props: { card: answered, roster, actions }, children: [] }, 'bt-board-option')
   assert.deepEqual(plain(after.map(button => [button.props.disabled, button.props['data-picked'] ?? false])), [[true, false], [true, true]])

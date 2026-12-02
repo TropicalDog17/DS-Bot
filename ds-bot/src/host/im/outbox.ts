@@ -26,6 +26,8 @@ export interface ImSendJob {
   chat: ImChat
   text?: string
   buttons?: unknown
+  replyTo?: number
+  keepTopic?: boolean
   file?: ImFilePayload
   canSend?: () => boolean | Promise<boolean>
   after?: (sent: unknown) => void

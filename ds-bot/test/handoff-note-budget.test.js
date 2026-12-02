@@ -138,6 +138,7 @@ async function switchPart({ replies, info = {}, fallback, route = {}, oldNote, r
     roomProgress: new Map(),
     defaultModel: async () => { defaultCalls += 1; return fallback },
   }
+  rt.moveCards = () => {}
   partsInstall(rt)
   await rt.newPart('s1')
   for (let at = 0; at < 100 && bot.sessionId !== 's2' && !warnings.some(line => /did not move on/.test(line)); at += 1) {

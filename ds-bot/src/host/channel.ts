@@ -2,15 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { install as installBtw } from './btw.ts'
 import { install as installSide } from './side.ts'
-import { handoffReply, questionReply, viewReply } from './parts.ts'
+import { handoffReply } from './parts.ts'
 import { threadCurrentOfPart } from './threads.ts'
-import { validateViewAnswer } from 'deep-view/core'
 import { COLORS, EXTRA_COLORS, ROUTE } from './constants.ts'
 import { phoneCard, phoneState, phoneWrite } from '../board/phone.ts'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const STAGED_MS = 30 * 60_000
-const BOARD_ACTIONS = new Set(['state', 'card', 'seen', 'note', 'move', 'cancel'])
+const BOARD_ACTIONS = new Set(['state', 'card', 'seen', 'note', 'answer', 'move', 'cancel'])
 
 const LANGUAGES = {
   zh: 'Chinese (简体中文)',
@@ -96,9 +95,10 @@ export function install(rt) {
     }),
     privateArchives: rt.archivesView(),
     exchangeTurns: state.exchangeTurns,
-    questions: state.questions,
-    views: state.views ?? {},
-    closedCards: state.closedCards ?? {},
+    openCardKeys: rt.openCards().map(entry => entry.key),
+    questions: rt.promptCards('question'),
+    views: rt.promptCards('view'),
+    closedCards: rt.historicalCards(),
     btwCards: rt.btwView?.() ?? {},
     sideChats: rt.sideView?.() ?? {},
     agents: Object.values(state.agents),
@@ -106,7 +106,7 @@ export function install(rt) {
     secrets: rt.secretsView(),
     secretStore: rt.secretStoreStatus(),
     capabilities: rt.capabilityLibraryView(),
-    secretRequests: state.secretRequests ?? {},
+    secretRequests: rt.secretRequestCards(),
     connectorRequests: state.connectorRequests ?? {},
     mailRequests: state.mailRequests ?? {},
     colors: [...COLORS, ...EXTRA_COLORS],
@@ -154,7 +154,7 @@ export function install(rt) {
     if (liveCache?.json === json) return liveCache
     return liveCache = { key: `${liveRun}:${++liveSeq}`, value, json }
   }
-  const READS = new Set(['secret-store', 'secret-unlock', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'run-stats', 'room-progress', 'group-rows', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'changes-summary', 'changes-diff'])
+  const READS = new Set(['secret-store', 'secret-unlock', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'run-stats', 'room-progress', 'group-rows', 'group-thread-rows', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'changes-summary', 'changes-diff'])
 
   async function setPrefs(body) {
     if (body.theme !== undefined) {
@@ -209,6 +209,8 @@ export function install(rt) {
       if (body.enterToSend === false) state.prefs.enterToSend = false
       else if (body.enterToSend === true || body.enterToSend === null) delete state.prefs.enterToSend
     }
+    if (body.pushSurface === 'last') delete state.prefs.pushSurface
+    else if (body.pushSurface === 'phone' || body.pushSurface === 'telegram') state.prefs.pushSurface = body.pushSurface
     if (body.memoryAutoRecall !== undefined) {
       if (body.memoryAutoRecall === false) state.prefs.memoryAutoRecall = false
       else delete state.prefs.memoryAutoRecall
@@ -352,14 +354,14 @@ export function install(rt) {
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
           const rootSeq = Number(body.rootSeq)
           if (room === undefined || !Number.isInteger(rootSeq)) return fail('Unknown thread', 'bot/not-found')
-          return ok(await rt.sendGroupThread(room.id, rootSeq, body.text, { mentions: body.mentions }))
+          return ok(await rt.sendMessage({ sessionId: room.id, rootSeq, content: [{ type: 'text', text: body.text }], mentions: body.mentions, origin: phone ? 'phone' : 'web' }))
         }
         case 'group-thread-stop': {
           await rt.load()
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
           const rootSeq = Number(body.rootSeq)
           if (room === undefined || !Number.isInteger(rootSeq)) return fail('Unknown thread', 'bot/not-found')
-          return ok({ stopped: rt.stopRoomRound(room.id, rootSeq) })
+          return ok({ stopped: await rt.stopTurn({ roomId: room.id, rootSeq }) })
         }
         case 'create-bot': {
           await rt.bootstrap()
@@ -475,31 +477,18 @@ export function install(rt) {
           await rt.deleteRoom(body.id)
           return ok(view())
         case 'approval-answer':
-          rt.answerApproval(body.id, body.choice)
-          return ok(true)
+          return ok(await rt.answerCard({ kind: 'approval', id: body.id, answer: body.choice, origin: phone ? 'phone' : 'web' }))
         case 'stop-member-work':
           return ok(await rt.stopMemberWork(String(body.roomId ?? ''), String(body.botId ?? '')))
         case 'stop-room-work':
-          return ok(await rt.stopRoomWork(String(body.roomId ?? '')))
+          return ok(await rt.stopTurn({ roomId: String(body.roomId ?? '') }))
 
         case 'stop-chat':
-          return ok(await rt.stopChat(String(body.botId ?? '')))
+          return ok(await rt.stopTurn({ botId: String(body.botId ?? '') }))
         case 'dismiss-question':
-          await rt.load()
-          if (rt.own(state.questions, body.sessionId) !== undefined) {
-            rt.closeCard(body.sessionId, state.questions[body.sessionId], 'dismissed')
-            delete state.questions[body.sessionId]
-            await rt.save()
-          }
-          return ok(true)
         case 'dismiss-view':
           await rt.load()
-          if (rt.own(state.views, body.sessionId) !== undefined) {
-            rt.closeCard(body.sessionId, state.views[body.sessionId], 'dismissed')
-            delete state.views[body.sessionId]
-            await rt.save()
-          }
-          return ok(true)
+          return ok(await rt.dismissCard({ kind: endpoint === 'dismiss-question' ? 'question' : 'view', sessionId: body.sessionId, id: body.id, origin: phone ? 'phone' : 'web' }))
         case 'secret-set':
         case 'secret-allow':
         case 'secret-cancel':
@@ -539,7 +528,7 @@ export function install(rt) {
           const action = body.endpoint
           if (!BOARD_ACTIONS.has(action)) return fail('This board action is not available here', 'board/refused')
           if (boardEndpoint === undefined) return fail('The board plugin is off', 'board/off')
-          const result = await boardEndpoint(action, body.payload)
+          const result = await boardEndpoint(action, body.payload, phone ? 'phone' : 'web')
           if (!phone || result.ok !== true) return result
           if (action !== 'state' && action !== 'card') return ok(phoneWrite(result.value, String(body.payload?.id ?? '')))
           const value = action === 'card' ? phoneCard(result.value) : phoneState(result.value)
@@ -583,33 +572,14 @@ export function install(rt) {
         case 'memory-add':
           await rt.load()
           return ok(await rt.mobileEndpoint(endpoint, body))
-        case 'answer-question': {
-          if (typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
-          await rt.load()
-          return ok(await rt.answerQuestion(body.sessionId, body.questionId, body.answer))
-        }
+        case 'answer-question':
         case 'view-reply': {
           if (typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
           await rt.load()
-          const sessionId = rt.dispatch.resolveOwnThread(body.sessionId) ?? body.sessionId
-          const pending = rt.own(state.views, sessionId)
-          if (pending === undefined || pending.id !== body.viewId) return fail('This view is no longer open', 'bot/stale')
-          const checked = validateViewAnswer(pending.view, body.action, body.values)
-          if (checked.error !== undefined) return fail(checked.error, 'bot/invalid')
-          const reply = viewReply(pending, body.action, body.values)
-          if (reply === undefined) return fail('Nothing to send', 'bot/invalid')
-          delete state.views[sessionId]
-          try {
-            await rt.ensureCapabilities(sessionId)
-            const agent = await rt.resolveAgent(sessionId)
-            agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: reply.source }))
-            await ctx.sessions.flush(agent.session)
-          } catch (error) {
-            state.views[sessionId] ??= pending
-            throw error
-          }
-          await rt.save()
-          return ok(true)
+          const origin = phone ? 'phone' : 'web'
+          return ok(endpoint === 'answer-question'
+            ? await rt.answerCard({ kind: 'question', sessionId: body.sessionId, id: body.questionId, answer: body.answer, origin })
+            : await rt.answerCard({ kind: 'view', sessionId: body.sessionId, id: body.viewId, answer: { action: body.action, values: body.values }, origin }))
         }
         case 'stage-image': {
           const mediaType = String(body.mediaType ?? '')
@@ -628,7 +598,9 @@ export function install(rt) {
           const images = ids.map(id => staged.get(id))
           if (images.some(entry => entry === undefined)) return fail('A photo did not arrive. Send it again.', 'bot/stale')
           await rt.load()
-          await rt.dispatch.sendUser({
+          await rt.sendMessage({
+            origin: phone ? 'phone' : 'web',
+            intent: body.intent === 'queue' || body.intent === 'steer' ? body.intent : 'auto',
             sessionId: body.sessionId,
             content: [
               ...(text === '' ? [] : [{ type: 'text', text }]),
@@ -803,27 +775,6 @@ export function install(rt) {
   rt.channelCall = handle
   rt.phoneServe((endpoint, payload, signal) => handle(endpoint, payload, signal, { phone: true }))
 
-  async function answerQuestion(sessionRef, questionId, answer, requestId) {
-    const sessionId = rt.dispatch.resolveOwnThread(sessionRef) ?? sessionRef
-    const question = rt.own(state.questions, sessionId)
-    if (question === undefined || question.id !== questionId) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
-    const reply = questionReply(question, answer)
-    if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
-    delete state.questions[sessionId]
-    try {
-      await rt.ensureCapabilities(sessionId)
-      const agent = await rt.resolveAgent(sessionId)
-      agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: { ...reply.source, ...(requestId === undefined ? {} : { rpcId: requestId }) } }))
-      await ctx.sessions.flush(agent.session)
-    } catch (error) {
-      state.questions[sessionId] ??= question
-      throw error
-    }
-    await rt.save()
-    return true
-  }
-
-  Object.assign(rt, { answerQuestion })
 
   ctx.effect(() => ctx.connection.fetch.register({
     path: ROUTE,

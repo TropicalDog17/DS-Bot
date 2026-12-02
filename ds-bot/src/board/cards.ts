@@ -302,9 +302,7 @@ export function createBoard({ roster, now = Date.now }) {
     const at = now()
     const text = pushFor(action, before, card, nameOf)
     if (text !== undefined) {
-      const asked = action === 'ask' ? (card.notes ?? []).at(-1) : undefined
-      const options = Array.isArray(asked?.options) && asked.options.length > 0 ? asked.options : undefined
-      effects.push({ kind: 'push', text, ...(options === undefined ? {} : { options }) })
+      effects.push({ kind: 'push', text })
       if (isOpen(card) && !effects.some(effect => effect.kind === 'close')) card.pushedAt = at
     }
     return result
@@ -473,7 +471,7 @@ export function createBoard({ roster, now = Date.now }) {
       say(card, self, question, { options, ...(threadId === undefined ? {} : { threadId }) })
       card.unread = true
       markUnreadThread(card, threadId)
-      return withPush('ask', outcome(card, `Asked on ${label(card)}: ${options.join(' / ')}. The user's pick reaches you as a note on the card.`))
+      return outcome(card, `Asked on ${label(card)}: ${options.join(' / ')}. The user's pick reaches you as a note on the card.`)
     },
     note(cards, self, roomId, args, { imOrigin }: any = {}) {
       const card = pick(cards, args.id, self)
@@ -646,7 +644,7 @@ export function createBoard({ roster, now = Date.now }) {
       if (next !== USER) effects.push({ kind: 'start', payload: adoptOf(card), fallback: false, reassign: true })
       return outcome(card, undefined, effects)
     },
-    note(cards, id, text, threadRef?: { threadId?: string; rootIndex?: number }) {
+    note(cards, id, text, threadRef?: { threadId?: string; rootIndex?: number; answerTo?: string }) {
       const { card, error } = found(cards, id)
       if (error !== undefined) return { error }
       const bot = card.assignee === USER ? undefined : roster.bot(card.assignee)
@@ -659,7 +657,7 @@ export function createBoard({ roster, now = Date.now }) {
       if (resolved.error !== undefined) return { error: resolved.error }
       const root = resolved.root
       const threadId = root?.id
-      say(card, USER, said, threadId === undefined ? {} : { threadId })
+      say(card, USER, said, { ...(threadId === undefined ? {} : { threadId }), ...(threadRef?.answerTo === undefined ? {} : { answerTo: threadRef.answerTo }) })
       delete card.idle
       const prefix = root === undefined
         ? `Note on card ${label(card)} "${card.title}": `
@@ -679,7 +677,7 @@ export function createBoard({ roster, now = Date.now }) {
       const recordAwaiting = (current) => {
         const same = current?.botId === botId && current?.roomId === roomId && current?.cardId === cardId
         const next = same ? current : { botId, ...(roomId === undefined ? {} : { roomId }), ...(cardId === undefined ? {} : { cardId }), since }
-        if (typeof requestId === 'string') next.requests = [...(next.requests ?? []), requestId].slice(-REQUESTS_MAX)
+        if (typeof requestId === 'string' && !next.requests?.includes(requestId)) next.requests = [...(next.requests ?? []), requestId].slice(-REQUESTS_MAX)
         return next
       }
       if (typeof threadId === 'string' && threadId !== '') {

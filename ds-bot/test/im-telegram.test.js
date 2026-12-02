@@ -550,3 +550,16 @@ test('a topic is created through createForumTopic with its name cut to Telegram\
     handle.stop()
   } finally { api.close() }
 })
+
+test('a group thread send keeps its Telegram topic when the root topic is gone', async t => {
+  const api = await fakeApi()
+  t.after(() => api.close())
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), quiet)
+  t.after(() => handle.stop())
+  api.replies.sendMessage = { error: 400, description: 'Bad Request: message thread not found' }
+  await assert.rejects(handle.send({ key: '-100#41' }, { text: 'Late reply', replyTo: 54, keepTopic: true }), /thread not found/)
+  const sends = api.calls.filter(call => call.method === 'sendMessage')
+  assert.equal(sends.length, 1)
+  assert.equal(sends[0].params.message_thread_id, 41)
+  assert.deepEqual(sends[0].params.reply_parameters, { message_id: 54 })
+})

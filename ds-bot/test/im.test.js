@@ -72,6 +72,18 @@ const gm = (s, senderId, text, { mentioned = true, chat = { key: 'g1', kind: 'gr
   chat, sender: { id: senderId, name: `User ${senderId}` }, text, mentioned, ...extra,
 })
 
+async function waitFor(read, message) {
+  const deadline = performance.now() + 2000
+  for (;;) {
+    const entry = read()
+    if (entry !== undefined) return entry
+    assert.ok(performance.now() < deadline, message)
+    await delay(5)
+  }
+}
+
+const waitForSend = (s, matches) => waitFor(() => s.fake.sent.find(matches), 'Expected IM send did not arrive')
+
 test('two concurrent syncs start exactly one adapter', async (t) => {
   const s = await start()
   t.after(s.stop)
@@ -103,6 +115,63 @@ test('typing carries the chat key, not the chat record', async (t) => {
   await s.flush()
   assert.ok(s.fake.typed.length > 0, 'typing is sent while the turn runs')
   assert.deepEqual(s.fake.typed[0], { key: 'dm-u1', kind: 'direct', title: 'u1' })
+})
+
+test('Always phone keeps direct replies, questions, and room replies in their Telegram chat', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops', target: { roomId: 'r1' } }
+  s.rt.state.prefs.pushSurface = 'phone'
+  await s.rt.save()
+  const cursor = s.rt.noticeCursor()
+  await dm(s, 'u1', 'Check this from Telegram')
+  s.imTurn('a')
+  s.rt.openCard('question', 'a', { id: 'approve', question: 'Ship it?', options: [{ label: 'Yes' }] })
+  await s.rt.save()
+  const question = await waitForSend(s, entry => entry.buttons?.[0]?.data === 'q:approve:0')
+  assert.equal(question.chat.key, 'dm-u1')
+
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Direct reply' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await gm(s, 'u1', 'Check the room too')
+  s.imTurn('r1')
+  s.rt.openCard('question', 'gb', { id: 'room-question', roomId: 'r1', botId: 'b', question: 'Ask the room?', options: [{ label: 'Yes' }] })
+  await s.rt.save()
+  const roomQuestion = await waitForSend(s, entry => entry.buttons?.[0]?.data === 'q:room-question:0')
+  assert.equal(roomQuestion.chat.key, 'g1')
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: 'Room reply' })
+  assert.equal((await waitForSend(s, entry => entry.text === 'Direct reply')).chat.key, 'dm-u1')
+  assert.equal((await waitForSend(s, entry => entry.text === '**Writer**: Room reply')).chat.key, 'g1')
+  const { notices } = await s.rt.mobileEndpoint('notices', { boot: cursor.boot, since: cursor.seq })
+  assert.deepEqual(notices.map(notice => notice.text).sort(), [
+    'Ask the room?', 'Direct reply', 'Room reply', 'Ship it?',
+  ])
+})
+
+test('last used delivers each completed reply once across Telegram and phone', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedConn(s)
+  const completed = []
+  t.after(s.rt.feedTap((event, data) => { if (event === 'reply') completed.push(data.text) }))
+  const cursor = s.rt.noticeCursor()
+  await dm(s, 'u1', 'Ask on Telegram')
+  s.imTurn('a')
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Telegram answer' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await waitFor(() => completed.find(text => text === 'Telegram answer'), 'Telegram reply did not complete')
+  await waitForSend(s, entry => entry.text === 'Telegram answer')
+
+  await s.rt.sendMessage({ sessionId: 'a', content: [{ type: 'text', text: 'Ask on the phone' }], requestId: 'phone:request', origin: 'phone' })
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Phone answer' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await waitFor(() => completed.find(text => text === 'Phone answer'), 'Phone reply did not complete')
+  const { notices } = await s.rt.mobileEndpoint('notices', { boot: cursor.boot, since: cursor.seq })
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Telegram answer']])
+  assert.deepEqual(notices.map(notice => [notice.kind, notice.text]), [['message', 'Phone answer']])
 })
 
 test('im-update applies only the fields it is given and keeps the rest', async (t) => {
@@ -139,7 +208,7 @@ test('unpaired DM asks once, allow pairs it, next message prompts the Bot', asyn
   await dm(s, 'u1', 'do a thing')
   assert.equal(s.prompts.length, 1)
   assert.equal(s.prompts[0].sessionId, 'a')
-  assert.equal(s.prompts[0].mode, 'steer')
+  assert.equal(s.prompts[0].mode, 'queue')
   assert.match(s.prompts[0].requestId, /^im:telegram:/)
   assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'do a thing' }])
 })
@@ -163,7 +232,7 @@ test('unbound group mention replies unbound and records the chat; binding routes
   assert.equal(s.prompts.length, 1)
   assert.equal(s.prompts[0].sessionId, 'r1')
   assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'hello group' }])
-  assert.equal(s.prompts[0].mode, 'steer')
+  assert.equal(s.prompts[0].mode, 'queue')
 })
 
 test('outbound: assistant text and member lines go out; hidden turns, user and system lines do not', async (t) => {
@@ -177,6 +246,7 @@ test('outbound: assistant text and member lines go out; hidden turns, user and s
   s.imTurn('a')
   s.fake.sent.length = 0
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'visible reply' }] } })
+  await s.flush()
   assert.equal(s.fake.sent.length, 1)
   assert.equal(s.fake.sent[0].text, 'visible reply')
   s.rt.state.exchangeTurns.a = [7]
@@ -191,7 +261,8 @@ test('outbound: assistant text and member lines go out; hidden turns, user and s
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'member spoke' })
   s.rt.logRoom(room, { who: 'User', text: 'user spoke' })
   s.rt.logRoom(room, { who: 'DS Bot', kind: 'notice', reason: 'x', text: 'nope' })
-  await s.flush()
+  await s.rt.save()
+  await waitForSend(s, entry => entry.text === '**Writer**: member spoke')
   assert.equal(s.fake.sent.length, 2)
   assert.equal(s.fake.sent[1].text, '**Writer**: member spoke')
   assert.equal(s.fake.sent[1].chat.key, 'g1')
@@ -223,7 +294,7 @@ test('question card: buttons answer it, a stranger press is ignored, settled els
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
   s.fake.sent.length = 0
-  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] })
   await s.rt.save()
   await s.flush()
   const card = s.fake.sent.find(entry => entry.buttons !== undefined)
@@ -236,10 +307,10 @@ test('question card: buttons answer it, a stranger press is ignored, settled els
   assert.equal(s.agents.get('a')?.followed, 1)
   await s.flush()
   assert.equal(s.fake.edited.length, 1)
-  s.rt.state.questions.a = { id: 'q2', question: 'Again?', options: [{ label: 'x' }] }
+  s.rt.openCard('question', 'a', { id: 'q2', question: 'Again?', options: [{ label: 'x' }] })
   await s.rt.save()
   await s.flush()
-  delete s.rt.state.questions.a
+  s.rt.closeCardsForSession('a', 'replied')
   await s.rt.save()
   await s.flush()
   assert.equal(s.fake.edited.length, 2)
@@ -254,11 +325,11 @@ test('a settled card leaves the runtime file once its source is gone; an open on
   await s.rt.save()
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
-  s.rt.state.questions.a = { id: 'q1', question: 'Pick', options: [{ label: 'x' }, { label: 'y' }] }
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'Pick', options: [{ label: 'x' }, { label: 'y' }] })
   await s.rt.save()
   await s.flush()
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: 1 })
-  s.rt.state.questions.a = { id: 'q2', question: 'Still open', options: [{ label: 'x' }] }
+  s.rt.openCard('question', 'a', { id: 'q2', question: 'Still open', options: [{ label: 'x' }] })
   await s.rt.save()
   await s.flush()
   await delay(600)
@@ -276,7 +347,7 @@ test('numbered reply answers the newest open card on a no-button platform', asyn
   await s.rt.save()
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
-  s.rt.state.questions.a = { id: 'q1', question: 'Pick', options: [{ label: 'x' }, { label: 'y' }] }
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'Pick', options: [{ label: 'x' }, { label: 'y' }] })
   await s.rt.save()
   await s.flush()
   const card = s.fake.sent.at(-1)
@@ -295,13 +366,13 @@ test('a bare number answers the newest card, which can be an approval after a qu
   await s.rt.save()
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
-  s.rt.state.questions.a = { id: 'q1', question: 'Pick', options: [{ label: 'x' }, { label: 'y' }] }
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'Pick', options: [{ label: 'x' }, { label: 'y' }] })
   await s.rt.save()
   const racing = s.fireApprovals(
     { agent: { id: 'a' }, toolName: 'bash', reason: 'run it', signal: new AbortController().signal },
     () => new Promise(() => {}),
   )
-  await s.flush()
+  await waitForSend(s, entry => entry.text?.includes('asks for approval: bash'))
   await dm(s, 'u1', '2')
   assert.equal((await racing)[0], 'rejected', 'the newer approval card takes the number')
   assert.ok(s.rt.state.questions.a !== undefined, 'the older question stays open')
@@ -316,14 +387,14 @@ test('an out-of-range or stale-card number goes to the Bot as a normal message',
   await s.rt.save()
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
-  s.rt.state.questions.a = { id: 'q1', question: 'Pick', options: [{ label: 'x' }, { label: 'y' }] }
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'Pick', options: [{ label: 'x' }, { label: 'y' }] })
   await s.rt.save()
   await s.flush()
   s.prompts.length = 0
   await dm(s, 'u1', '9')
   assert.ok(s.rt.state.questions.a !== undefined, 'out of range answers nothing')
   assert.equal(s.prompts.length, 1, 'the number reaches the Bot as a message')
-  delete s.rt.state.questions.a
+  s.rt.closeCardsForSession('a', 'replied')
   await s.rt.save()
   await s.flush()
   s.prompts.length = 0
@@ -424,8 +495,8 @@ test('a question from an earlier part stays in the app, and the running turn\'s 
   await s.rt.save()
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
-  s.rt.state.questions.a = { id: 'q1', question: 'First?', options: [{ label: 'yes' }, { label: 'no' }] }
-  s.rt.state.questions['a-old'] = { id: 'q2', question: 'Second?', options: [{ label: 'yes' }, { label: 'no' }] }
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'First?', options: [{ label: 'yes' }, { label: 'no' }] })
+  s.rt.openCard('question', 'a-old', { id: 'q2', question: 'Second?', options: [{ label: 'yes' }, { label: 'no' }] })
   await s.rt.save()
   await s.flush()
   const cards = s.fake.sent
@@ -458,7 +529,9 @@ test('a pending secret request sends text without buttons', async (t) => {
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
   s.fake.sent.length = 0
-  s.rt.state.secretRequests = { a: [{ id: 's1', name: 'MY_KEY', purpose: 'for tests', status: 'pending', askedAt: 1 }] }
+  const secret = { id: 's1', botId: 'a', name: 'MY_KEY', purpose: 'for tests', status: 'pending', askedAt: 1 }
+  s.rt.state.secretRequests = { a: [secret] }
+  s.rt.cardEvent('card.open', 'secret', 'a', secret)
   await s.rt.save()
   await s.flush()
   const card = s.fake.sent.at(-1)
@@ -673,7 +746,7 @@ test('a file presented in an IM turn goes to that chat as a document, after the 
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Here it is.' }] } })
   s.emitEvent('a', 'deliverables/presented', { turn: 1, callId: 'c1', files: [{ path }] })
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Done.' }] } })
-  await s.flush()
+  await waitForSend(s, entry => entry.text === 'Done.')
   assert.deepEqual(s.fake.sent.map(entry => entry.text ?? entry.file), ['Here it is.', 'APP-INTEGRATION-782.md', 'Done.'])
   assert.equal(s.fake.files[0].chat.key, 'dm-u1')
   assert.equal(Buffer.from(s.fake.files[0].data).toString(), '# Plan\n')
@@ -787,13 +860,13 @@ test('reply origin: the group line follows the turn that started it', async (t) 
   await s.rt.save()
   const room = s.rt.roomOf('r1')
   s.emitEvent('r1', 'user/message', { source: { kind: 'web' }, content: [{ type: 'text', text: 'from the browser' }] })
-  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'member spoke' })
-  await s.flush()
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'browser reply' })
+  await s.rt.save()
   assert.equal(s.fake.sent.length, 0)
   await gm(s, 'u1', 'hello group')
   s.imTurn('r1')
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'member spoke' })
-  await s.flush()
+  await waitForSend(s, entry => entry.text === '**Writer**: member spoke')
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['g1', '**Writer**: member spoke']])
 })
 
@@ -802,15 +875,15 @@ test('reply origin: a question card follows its turn, and a Web turn gets none',
   t.after(s.stop)
   await pairedConn(s)
   s.emitEvent('a', 'user/message', { source: { kind: 'web' }, content: [{ type: 'text', text: 'from the browser' }] })
-  s.rt.state.questions.a = { id: 'qw', question: 'From the Web?', options: [{ label: 'yes' }] }
+  s.rt.openCard('question', 'a', { id: 'qw', question: 'From the Web?', options: [{ label: 'yes' }] })
   await s.rt.save()
   await s.flush()
   assert.equal(s.fake.sent.length, 0)
-  delete s.rt.state.questions.a
+  s.rt.closeCardsForSession('a', 'replied')
   await s.rt.save()
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
-  s.rt.state.questions.a = { id: 'qi', question: 'From IM?', options: [{ label: 'yes' }] }
+  s.rt.openCard('question', 'a', { id: 'qi', question: 'From IM?', options: [{ label: 'yes' }] })
   await s.rt.save()
   await s.flush()
   const cards = s.fake.sent.filter(entry => entry.buttons !== undefined)
@@ -868,26 +941,28 @@ test('reply origin: cards and approvals leave only on the connection whose chat 
   telegram.sent.length = 0
   dingtalk.sent.length = 0
 
-  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] })
   await s.rt.save()
   await s.flush()
   assert.equal(telegram.sent.filter(entry => entry.buttons?.[0]?.data.startsWith('q:')).length, 1, 'the asking chat got its question card')
   assert.equal(dingtalk.sent.filter(entry => entry.buttons?.[0]?.data.startsWith('q:')).length, 0, 'the other connection got no question card')
-  delete s.rt.state.questions.a
+  s.rt.closeCardsForSession('a', 'replied')
 
-  s.rt.state.secretRequests = { a: [{ id: 's1', name: 'MY_KEY', purpose: 'for tests', status: 'pending', askedAt: 1 }] }
+  const secret = { id: 's1', botId: 'a', name: 'MY_KEY', purpose: 'for tests', status: 'pending', askedAt: 1 }
+  s.rt.state.secretRequests = { a: [secret] }
+  s.rt.cardEvent('card.open', 'secret', 'a', secret)
   await s.rt.save()
   await s.flush()
   assert.equal(telegram.sent.filter(entry => entry.text.includes('MY_KEY')).length, 1, 'the asking chat got the secret request')
   assert.equal(dingtalk.sent.filter(entry => entry.text.includes('MY_KEY')).length, 0, 'the other connection got no secret request')
   s.rt.state.secretRequests = {}
 
-  s.rt.state.views.a = { id: 'v1', title: 'Pick', view: { type: 'text', text: 'Answer me' } }
+  s.rt.openCard('view', 'a', { id: 'v1', title: 'Pick', view: { type: 'text', text: 'Answer me' } })
   await s.rt.save()
   await s.flush()
   assert.equal(telegram.sent.filter(entry => entry.text.includes('Pick')).length, 1, 'the asking chat got the view card')
   assert.equal(dingtalk.sent.filter(entry => entry.text.includes('Pick')).length, 0, 'the other connection got no view card')
-  delete s.rt.state.views.a
+  s.rt.closeCardsForSession('a', 'dismissed')
 
   telegram.sent.length = 0
   dingtalk.sent.length = 0
@@ -903,7 +978,7 @@ test('reply origin: an answer from IM keeps its chat for the turn the answer con
   await pairedConn(s)
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
-  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] })
   await s.rt.save()
   await s.flush()
   s.fake.sent.length = 0
@@ -931,7 +1006,7 @@ test('reply origin: a group keeps its chat while members work after the relay tu
     content: [{ type: 'text', text: '[Group post from Writer]\nlate result' }],
   })
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'late result' })
-  await s.flush()
+  await waitForSend(s, entry => entry.text === '**Writer**: late result')
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['g1', '**Writer**: late result']])
 })
 
@@ -947,16 +1022,16 @@ test('reply origin: unbinding or rebinding the chat stops a running group turn f
   s.fake.sent.length = 0
   s.emitEvent('r1', 'turn/end', {})
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'first result' })
-  await s.flush()
+  await waitForSend(s, entry => entry.text === '**Writer**: first result')
   assert.deepEqual(s.fake.sent.map(entry => entry.text), ['**Writer**: first result'])
   s.fake.sent.length = 0
   await s.rt.imEndpoint('im-chat', { id: one.id, chatKey: 'g1', target: null })
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'late result' })
-  await s.flush()
+  await s.rt.save()
   assert.equal(s.fake.sent.length, 0, 'an unbound chat gets no late lines')
   await s.rt.imEndpoint('im-chat', { id: one.id, chatKey: 'g1', target: { botId: 'b' } })
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'later result' })
-  await s.flush()
+  await s.rt.save()
   assert.equal(s.fake.sent.length, 0, 'a rebound chat gets no lines from the old target')
 })
 
@@ -977,7 +1052,7 @@ test('reply origin: a member result that wakes the group after its relay turn st
     content: [{ type: 'text', text: '[Group post from Writer]\nlast result' }],
   })
   s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'last result' })
-  await s.flush()
+  await waitForSend(s, entry => entry.text === '**Writer**: last result')
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['g1', '**Writer**: last result']])
 })
 
@@ -1000,12 +1075,12 @@ test('reply origin: a stale card answered in a race does not claim the chat for 
   await pairedConn(s)
   await dm(s, 'u1', 'hi')
   s.imTurn('a')
-  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }] }
+  s.rt.openCard('question', 'a', { id: 'q1', question: 'Which?', options: [{ label: 'yes' }] })
   await s.rt.save()
   await s.flush()
   s.fake.sent.length = 0
   s.emitEvent('a', 'turn/end', {})
-  s.rt.answerQuestion = async () => { throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' }) }
+  s.rt.answerCard = async () => { throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' }) }
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: 1 })
   await s.flush()
   const stale = s.fake.sent.length
@@ -1035,6 +1110,58 @@ test('mixed IM chats cannot reclaim the same turn, and the next turn starts clea
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'clean' }] } })
   await s.flush()
   assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['dm-u1', 'clean']])
+})
+
+test('a fresh Telegram steer reclaims its chat after web input in the same turn', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedConn(s)
+  await dm(s, 'u1', 'First Telegram request')
+  s.imTurn('a')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: 'web:steer' } })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Web response' }] } })
+  await dm(s, 'u1', 'Telegram steer')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Telegram response' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await waitForSend(s, entry => entry.text === 'Telegram response')
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Telegram response']])
+})
+
+test('a second Telegram chat cannot reclaim a turn that web input mixed', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn } = await pairedConn(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u2', name: 'U2', at: 1 })
+  await dm(s, 'u1', 'first')
+  s.imTurn('a')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: 'web:steer' } })
+  await dm(s, 'u2', 'second')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'answers u1 and u2' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await s.rt.save()
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [])
+})
+
+test('the original Telegram chat cannot reclaim a turn after web input and a second Telegram chat mixed it', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn } = await pairedConn(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u2', name: 'U2', at: 1 })
+  await dm(s, 'u1', 'first')
+  s.imTurn('a')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: 'web:steer' } })
+  await dm(s, 'u2', 'second')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  await dm(s, 'u1', 'third')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'answers u1 and u2' }] } })
+  s.emitEvent('a', 'turn/end', { reason: { kind: 'completed' } })
+  await s.rt.save()
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [])
 })
 
 test('a Web question answer cannot inherit a previous IM destination', async t => {
@@ -1334,7 +1461,7 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   })
   rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'member finished after switch' })
   emitEvent(roomPart2, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  await delay(30)
+  await waitForSend(s, entry => entry.text === '**Writer**: member finished after switch')
   assert.deepEqual(fake.sent.map(job => [job.chat.key, job.text]), [['g1', '**Writer**: member finished after switch']])
 
   fake.sent.length = 0
@@ -1367,7 +1494,7 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   })
   rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'must not leak after web takeover' })
   emitEvent(roomPart3, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  await delay(30)
+  await rt.save()
   assert.deepEqual(fake.sent, [])
 
   rt.state.im.connections[conn.id].chats.g2 = { kind: 'group', title: 'Group Two', target: { roomId: 'r1' }, at: 1 }
@@ -1410,7 +1537,7 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   })
   rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'must not leak to g1 after g2 takeover' })
   emitEvent(roomPart4, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  await delay(30)
+  await rt.save()
   assert.deepEqual(fake.sent.filter(job => job.chat.key === 'g1'), [])
 
   await fake.handlers.onMessage({ chat: { key: 'g1', kind: 'group', title: 'Group One' }, sender: { id: 'u1', name: 'U1' }, text: 'start third group work', mentioned: true })
@@ -1435,7 +1562,7 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   emitEvent(roomPart5, 'user/message', { source: roomHandoff5.source, content: roomHandoff5.content })
   rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'must not leak after pendingReset web takeover' })
   emitEvent(roomPart5, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
-  await delay(30)
+  await rt.save()
   assert.deepEqual(fake.sent, [])
 
   await fake.handlers.onMessage({ chat: { key: 'g1', kind: 'group', title: 'Group One' }, sender: { id: 'u1', name: 'U1' }, text: 'start fourth group work', mentioned: true })
@@ -1462,7 +1589,7 @@ test('reply origin: overflow switch keeps IM origin, mixed turns stay isolated, 
   emitEvent(roomPart6, 'user/message', { source: roomHandoff6.source, content: roomHandoff6.content })
   rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'must not leak to g1 after pendingReset g2 claim' })
   emitEvent(roomPart6, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
-  await delay(30)
+  await rt.save()
   assert.deepEqual(fake.sent.filter(job => job.chat.key === 'g1'), [])
 })
 
@@ -1779,10 +1906,10 @@ test('a card with several questions shows them in IM without buttons, and a numb
   s.imTurn('a')
   s.fake.sent.length = 0
   const options = [{ label: 'Merge' }, { label: 'Not yet' }]
-  s.rt.state.questions.a = {
+  s.rt.openCard('question', 'a', {
     id: 'q1', header: 'PR #1207', question: 'Merge?', options,
     questions: [{ id: 'p1', header: 'PR #1207', question: 'Merge?', options }, { id: 'p2', header: 'PR #1208', question: 'Merge?', options }],
-  }
+  })
   await s.rt.save()
   await s.flush()
   const card = s.fake.sent.find(entry => /PR #1207/.test(entry.text ?? ''))
@@ -1820,7 +1947,7 @@ test('a board push reaches the Main Bot\'s direct chats only, and a reply to it 
   s.rt.cardNote = async () => false
   s.rt.cardSession = (botId, cardId) => (botId === 'b' && cardId === 'c_1' ? 'ct-1' : undefined)
   await dm(s, 'u1', 'and tag it', { replyTo: messageId })
-  assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text, s.prompts.at(-1).mode], ['ct-1', 'and tag it', 'steer'])
+  assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text, s.prompts.at(-1).mode], ['ct-1', 'and tag it', 'queue'])
 
   s.rt.cardSession = () => undefined
   await dm(s, 'u1', 'never mind', { replyTo: messageId })
@@ -1969,17 +2096,16 @@ test('questions, approvals, secrets and views without an IM origin forward to th
   const one = s.rt.state.im.connections[conn.id]
   one.paired.push({ id: 'u1', name: 'U1', at: 1 })
   one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  s.rt.state.prefs.pushSurface = 'telegram'
   await s.rt.save()
   await s.flush()
   s.fake.sent.length = 0
 
   // Worker Bot (b) asks a question started from Web (no IM origin).
   s.emitEvent('b', 'user/message', { source: { kind: 'web' }, content: [{ type: 'text', text: 'from web' }] })
-  s.rt.state.questions.b = { id: 'qw-worker', question: 'Deploy to prod?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  s.rt.openCard('question', 'b', { id: 'qw-worker', question: 'Deploy to prod?', options: [{ label: 'Yes' }, { label: 'No' }] })
   await s.rt.save()
-  await s.flush()
-  const qCard = s.fake.sent.find(entry => entry.buttons?.[0]?.data === 'q:qw-worker:0')
-  assert.ok(qCard, 'worker question card forwarded to Main Bot direct chat')
+  const qCard = await waitForSend(s, entry => entry.buttons?.[0]?.data === 'q:qw-worker:0')
   assert.equal(qCard.chat.key, 'dm-u1')
   assert.match(qCard.text, /Writer asks: Deploy to prod\?/)
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:qw-worker:0', messageId: 1 })
@@ -1988,9 +2114,7 @@ test('questions, approvals, secrets and views without an IM origin forward to th
   // Worker Bot (b) triggers an approval with no IM origin.
   s.fake.sent.length = 0
   const decision = s.fireApprovals({ agent: { id: 'b' }, toolName: 'bash', reason: 'run migration', signal: new AbortController().signal }, () => new Promise(() => {}))
-  await s.flush()
-  const aCard = s.fake.sent.find(entry => entry.buttons?.[0]?.data.startsWith('a:'))
-  assert.ok(aCard, 'worker approval card forwarded to Main Bot direct chat')
+  const aCard = await waitForSend(s, entry => entry.buttons?.[0]?.data.startsWith('a:'))
   assert.equal(aCard.chat.key, 'dm-u1')
   assert.match(aCard.text, /Writer asks for approval: bash/)
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: aCard.buttons[0].data, messageId: 2 })
@@ -1998,12 +2122,15 @@ test('questions, approvals, secrets and views without an IM origin forward to th
 
   // Worker Bot (b) requests a secret and shares a view with no IM origin.
   s.fake.sent.length = 0
-  s.rt.state.secretRequests = { b: [{ id: 's-worker', name: 'PROD_TOKEN', purpose: 'deploy', status: 'pending', askedAt: 1 }] }
-  s.rt.state.views.b = { id: 'v-worker', title: 'Release checklist', view: { type: 'text', text: 'Check staging' } }
+  const secret = { id: 's-worker', botId: 'b', name: 'PROD_TOKEN', purpose: 'deploy', status: 'pending', askedAt: 1 }
+  s.rt.state.secretRequests = { b: [secret] }
+  s.rt.cardEvent('card.open', 'secret', 'b', secret)
+  s.rt.openCard('view', 'b', { id: 'v-worker', title: 'Release checklist', view: { type: 'text', text: 'Check staging' } })
   await s.rt.save()
-  await s.flush()
-  assert.ok(s.fake.sent.some(entry => entry.chat.key === 'dm-u1' && entry.text.includes('PROD_TOKEN')))
-  assert.ok(s.fake.sent.some(entry => entry.chat.key === 'dm-u1' && entry.text.includes('Release checklist')))
+  const secretCard = await waitForSend(s, entry => entry.text?.includes('PROD_TOKEN'))
+  const viewCard = await waitForSend(s, entry => entry.text?.includes('Release checklist'))
+  assert.equal(secretCard.chat.key, 'dm-u1')
+  assert.equal(viewCard.chat.key, 'dm-u1')
 })
 
 test('board ask push sends inline buttons and pressing one records the choice on the card', async (t) => {
@@ -2013,25 +2140,28 @@ test('board ask push sends inline buttons and pressing one records the choice on
   const one = s.rt.state.im.connections[conn.id]
   one.paired.push({ id: 'u1', name: 'U1', at: 1 })
   one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  s.rt.state.prefs.pushSurface = 'telegram'
   await s.rt.save()
   await s.flush()
   s.fake.sent.length = 0
 
-  const sent = await s.rt.imPush({
-    text: 'Coder · c_1: asks "Deploy": Ship now? (Đồng ý / Không đồng ý)',
-    cardId: 'c_1',
-    botId: 'b',
-    options: ['Đồng ý', 'Không đồng ý'],
-  })
-  assert.equal(sent, 1)
+  const ask = { id: 'n_1', title: 'Deploy', text: 'Ship now?', cardId: 'c_1', botId: 'b', options: ['Đồng ý', 'Không đồng ý'] }
+  s.rt.cardEvent('card.open', 'board', undefined, ask)
+  await s.rt.save()
   await s.flush()
   const askMsg = s.fake.sent.at(-1)
   assert.equal(askMsg.chat.key, 'dm-u1')
   assert.deepEqual(askMsg.buttons.map(button => button.label), ['Đồng ý', 'Không đồng ý'])
-  assert.match(askMsg.buttons[0].data, /^b:c_1:[0-9a-f]{6}:0$/)
+  assert.match(askMsg.buttons[0].data, /^b:n_1:0$/)
 
   const notes = []
-  s.rt.cardNote = async (note) => { notes.push(note); return true }
+  s.rt.answerBoardAsk = async (note) => {
+    if (notes.length !== 0) return { error: 'This card is already closed', code: 'bot/stale' }
+    notes.push(note)
+    s.rt.cardEvent('card.closed', 'board', undefined, ask, { outcome: 'answered', picked: note.answer })
+    await s.rt.save()
+    return {}
+  }
   await s.fake.handlers.onAction({
     chat: { key: 'dm-u1', kind: 'direct', title: 'U1' },
     sender: { id: 'u1', name: 'U1' },
@@ -2039,7 +2169,7 @@ test('board ask push sends inline buttons and pressing one records the choice on
     messageId: 1,
   })
   await s.flush()
-  assert.deepEqual(notes.map(note => [note.cardId, note.text]), [['c_1', 'Đồng ý']])
+  assert.deepEqual(notes.map(note => [note.id, note.answer]), [['n_1', 'Đồng ý']])
   assert.ok(s.fake.edited.some(edit => edit.text.endsWith('— Đồng ý')), 'board ask message edited with chosen option')
 
   const beforeStale = s.fake.sent.length
@@ -2096,7 +2226,7 @@ test('learning skill and AGENTS.md proposals forward to IM with Approve/Decline 
     }
     return { revised: true, id: 'prop-agents-2' }
   }
-  await s.rt.save()
+  s.rt.publishFeed('learning.changed', {})
   await s.flush()
 
   const skillCard = s.fake.sent.find(entry => entry.buttons?.[0]?.data === 'l:prop-skill-1:approve')
@@ -2137,6 +2267,17 @@ async function forumStart(t) {
   await s.rt.save()
   return { s, conn }
 }
+
+test('Telegram typing goes to the topic that opened the turn', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const { s } = await forumStart(t)
+  await gm(s, 'u1', '/start', { chat: FORUM })
+  await gm(s, 'u1', 'Check this here', { chat: inTopic(9558) })
+  s.imTurn('a')
+  t.mock.timers.tick(4000)
+  await waitFor(() => s.fake.typed[0], 'Expected Telegram typing did not arrive')
+  assert.deepEqual(s.fake.typed.map(entry => entry.key), ['-100#9558'])
+})
 
 test('a forum group binds to the account\'s Bot and talks in a home topic of its own', async (t) => {
   const { s, conn } = await forumStart(t)
@@ -2186,7 +2327,8 @@ test('board pushes go to one forum topic per project instead of the direct chat'
   assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text], ['a', '[Written in the chat\'s topic for project IAM] how is IAM going?'])
 })
 
-test('a card thread answering a forum message speaks in its project\'s topic, labelled with the card', async (t) => {
+test('a card thread types and replies in its project\'s topic, labelled with the card', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
   const { s } = await forumStart(t)
   await gm(s, 'u1', '/start', { chat: FORUM })
   await s.flush()
@@ -2195,15 +2337,17 @@ test('a card thread answering a forum message speaks in its project\'s topic, la
   await s.flush()
   const pushed = s.fake.sent.length
   s.rt.cardNote = async () => false
-  s.rt.cardSession = (botId, cardId) => (botId === 'b' && cardId === 'c_1' ? 'ct-1' : undefined)
-  s.rt.cardOfSession = sessionId => (sessionId === 'ct-1' ? 'c_1' : undefined)
-  s.rt.chatOwners.set('ct-1', 'b')
-  await gm(s, 'u1', 'go ahead', { chat: inTopic(101), mentioned: false, replyTo: pushed })
+  s.rt.state.bots.b.openParts = [{ sessionId: 'ct-1', card: 'c_1', segments: [] }]
+  await s.rt.save()
+  await gm(s, 'u1', 'go ahead', { chat: inTopic(100), mentioned: false, replyTo: pushed })
   assert.deepEqual([s.prompts.at(-1).sessionId, s.prompts.at(-1).content[0].text], ['ct-1', 'go ahead'])
   s.imTurn('ct-1')
+  t.mock.timers.tick(4000)
+  await waitFor(() => s.fake.typed[0], 'Expected Telegram card typing did not arrive')
+  assert.deepEqual(s.fake.typed.map(entry => entry.key), ['-100#101'])
   s.emitEvent('ct-1', 'assistant/message', { message: { content: [{ type: 'text', text: 'on it' }] } })
-  await s.flush()
-  assert.deepEqual([s.fake.sent.at(-1).chat.key, s.fake.sent.at(-1).text], ['-100#101', '**Writer · IAM-7**: on it'])
+  const reply = await waitForSend(s, entry => entry.text === '**Writer · IAM-7**: on it')
+  assert.equal(reply.chat.key, '-100#101')
 })
 
 test('a deleted topic is forgotten and the next line makes a new one', async (t) => {
@@ -2215,4 +2359,34 @@ test('a deleted topic is forgotten and the next line makes a new one', async (t)
   await s.flush()
   assert.deepEqual(s.fake.topicCalls.map(call => call[0]), ['create', 'create'])
   assert.equal(s.fake.sent.at(-1).chat.key, '-100#101')
+})
+
+test('Telegram sends group replies under the root and accepts a reply to any chain message', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const saved = s.rt.state.im.connections[conn.id]
+  saved.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  saved.chats.g1 = { kind: 'group', title: 'Group One', target: { roomId: 'r1' } }
+  await s.rt.save()
+  await gm(s, 'u1', 'Start')
+  s.imTurn('r1')
+  const room = s.rt.roomOf('r1')
+  const root = s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Ready?' })
+  await waitForSend(s, entry => entry.text === '**Writer**: Ready?')
+  const rootMessage = s.fake.sent.length
+  assert.equal(s.fake.sent.at(-1).text, '**Writer**: Ready?')
+
+  const accepted = []
+  s.rt.sendMessage = async command => { accepted.push(command) }
+  await gm(s, 'u1', 'Yes', { replyTo: rootMessage, mentioned: false, messageId: 100 })
+  assert.deepEqual([accepted[0]?.sessionId, accepted[0]?.rootSeq], ['r1', root.seq])
+  s.rt.state.prefs.pushSurface = 'phone'
+  await s.rt.save()
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Shipping now', threadId: root.seq })
+  await waitForSend(s, entry => entry.text === '**Writer**: Shipping now')
+  const childMessage = s.fake.sent.length
+  assert.equal(s.fake.sent.at(-1).replyTo, rootMessage)
+  await gm(s, 'u1', 'Thanks', { replyTo: childMessage, mentioned: false, messageId: 101 })
+  assert.deepEqual([accepted[1]?.sessionId, accepted[1]?.rootSeq], ['r1', root.seq])
 })

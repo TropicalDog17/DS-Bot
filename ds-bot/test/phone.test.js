@@ -1,3 +1,4 @@
+import { API_VERSION } from '../src/host/mobile.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -69,10 +70,11 @@ test('a phone pairs with the QR code and calls the same endpoints as the window'
   const offer = parsePairingUri(paired.value.pairing.uri)
   const link = phone(offer, { pairingCode: offer.code, name: 'Pixel' })
   await link.client.connect()
-  const state = await link.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal((await link.client.rpc('bot', { endpoint: 'state', payload: {} })).error.code, 'bot/refused')
+  const state = await link.client.rpc('bot', { api: API_VERSION, endpoint: 'state', payload: {} })
   assert.equal(state.ok, true)
   assert.deepEqual(state.value.bots.map(bot => bot.name), ['Chief'])
-  const refused = await link.client.rpc('bot', { endpoint: 'phone-pair', payload: {} })
+  const refused = await link.client.rpc('bot', { api: API_VERSION, endpoint: 'phone-pair', payload: {} })
   assert.equal(refused.error.code, 'bot/refused')
 
   const listed = (await desk.call('state', {})).value.phone
@@ -85,7 +87,7 @@ test('a phone pairs with the QR code and calls the same endpoints as the window'
   await until(() => desk.call('state', {}), next => next.value.phone.status === 'online')
   const again = phone(offer, {}, link.keys, link.token)
   await again.client.connect()
-  assert.equal((await again.client.rpc('bot', { endpoint: 'state', payload: {} })).ok, true)
+  assert.equal((await again.client.rpc('bot', { api: API_VERSION, endpoint: 'state', payload: {} })).ok, true)
 
   const closed = new Promise(resolve => again.client.onClose(resolve))
   const removed = await desk.call('phone-remove', { id: listed.phones[0].id })
@@ -110,18 +112,18 @@ test('a phone write that moved the team carries the new state in its reply', asy
   const link = phone(offer, { pairingCode: offer.code, name: 'Pixel' })
   await link.client.connect()
 
-  const before = (await link.client.rpc('bot', { endpoint: 'state', payload: {} })).value.revision
+  const before = (await link.client.rpc('bot', { api: API_VERSION, endpoint: 'state', payload: {} })).value.revision
 
-  const written = await link.client.rpc('bot', { endpoint: 'update-bot', payload: { id: 'm1', color: '#112233' }, state: { since: before, avatars: 'ref' } })
+  const written = await link.client.rpc('bot', { api: API_VERSION, endpoint: 'update-bot', payload: { id: 'm1', color: '#112233' }, state: { since: before, avatars: 'ref' } })
   assert.equal(written.ok, true)
   assert.equal(written.state.revision, before + 1)
   assert.equal(written.state.bots.find(bot => bot.id === 'm1').color, '#112233')
 
-  const read = await link.client.rpc('bot', { endpoint: 'models', payload: {}, state: { since: before } })
+  const read = await link.client.rpc('bot', { api: API_VERSION, endpoint: 'models', payload: {}, state: { since: before } })
   assert.equal(read.ok, true)
   assert.equal(read.state, undefined)
 
-  const failed = await link.client.rpc('bot', { endpoint: 'update-bot', payload: { id: 'ghost', color: '#112233' }, state: { since: before } })
+  const failed = await link.client.rpc('bot', { api: API_VERSION, endpoint: 'update-bot', payload: { id: 'ghost', color: '#112233' }, state: { since: before } })
   assert.equal(failed.ok, false)
   assert.equal(failed.state, undefined)
 

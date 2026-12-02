@@ -1,5 +1,6 @@
 import { Platform } from 'react-native'
 import { RelayTransport, RpcClient, SecureTransport } from '../../link/src/index.ts'
+import { API_VERSION } from './api-version.ts'
 import type { PhoneIdentity, SavedComputer } from './store.ts'
 import type { ConnectorsView } from './team/connectors.ts'
 
@@ -51,6 +52,10 @@ export interface Room {
 }
 
 export interface Question {
+  roomId?: string
+  threadId?: number
+  sessionId?: string
+  botId?: string
   id: string
   question: string
   detail?: string
@@ -59,6 +64,7 @@ export interface Question {
 }
 
 export interface Approval {
+  threadId?: number
   id: string
   sessionId: string
   botId: string
@@ -97,6 +103,7 @@ export interface CapabilityItem {
 }
 
 export interface TeamState {
+  openCardKeys?: string[]
   revision: number
   unchanged?: boolean
   liveKey?: string
@@ -159,7 +166,7 @@ export async function openLink(computer: SavedComputer, identity: PhoneIdentity,
 
 /** Calls one DS Bot endpoint on the computer, the same one its window calls. */
 export async function callBot<T>(client: RpcClient, endpoint: string, payload: unknown = {}, signal?: AbortSignal): Promise<T> {
-  const result = await client.rpc<BotResult<T>>('bot', { endpoint, payload }, { signal })
+  const result = await client.rpc<BotResult<T>>('bot', { api: API_VERSION, endpoint, payload }, { signal })
   if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
   return result.value
 }
@@ -170,7 +177,7 @@ export async function callBot<T>(client: RpcClient, endpoint: string, payload: u
  * same reply, so the phone needs no second round trip.
  */
 export async function callBotState<T>(client: RpcClient, endpoint: string, payload: unknown, state: unknown, signal?: AbortSignal): Promise<{ value: T; state?: TeamState }> {
-  const result = await client.rpc<BotResult<T> & { state?: TeamState }>('bot', { endpoint, payload, state }, { signal })
+  const result = await client.rpc<BotResult<T> & { state?: TeamState }>('bot', { api: API_VERSION, endpoint, payload, state }, { signal })
   if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
   return { value: result.value, state: result.state }
 }

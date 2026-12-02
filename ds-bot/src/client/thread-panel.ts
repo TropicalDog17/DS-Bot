@@ -1,3 +1,4 @@
+import { roomEvent, watchSurface } from './surface-feed.ts'
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MarkdownText } from './dsh-primitives.ts'
 import { BotMark } from './mark.ts'
@@ -61,18 +62,12 @@ export function ThreadPanel({ roomId, rootSeq, roster, actions, useUi, useWork }
   }, [actions, roomId, rootSeq])
 
   const active = view?.active === true
-  useEffect(() => {
-    let stop = false
-    let timer
-    const tick = async () => {
+  useEffect(() => watchSurface(actions.onSurfaceEvent,
+    (event, data) => roomEvent(event, data, roomId) && (event === 'hello' || data.threadId === rootSeq),
+    async current => {
       const next = await actions.groupThreadRows?.(roomId, rootSeq)
-      if (stop) return
-      if (next && typeof next === 'object') setView(next)
-      if (next?.active === true) timer = setTimeout(tick, document.hidden ? 5000 : 1000)
-    }
-    void tick()
-    return () => { stop = true; clearTimeout(timer) }
-  }, [roomId, rootSeq, roster.revision, active])
+      if (current() && next !== null && typeof next === 'object') setView(next)
+    }), [actions, roomId, rootSeq])
 
   const rows = view?.rows ?? []
   const speaking = view?.speaking ?? []

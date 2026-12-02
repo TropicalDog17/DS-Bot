@@ -1,8 +1,8 @@
 import type { Bot, Room, TeamState } from '../connection.ts'
 
 export type PendingItem =
-  | { kind: 'question'; key: string; botId: string; summary: string }
-  | { kind: 'approval'; key: string; botId: string; roomId?: string; summary: string }
+  | { kind: 'question'; key: string; botId: string; roomId?: string; rootSeq?: number; summary: string }
+  | { kind: 'approval'; key: string; botId: string; roomId?: string; rootSeq?: number; summary: string }
   | { kind: 'secret'; key: string; botId: string; name?: string }
   | { kind: 'connector'; key: string; botId: string; connectorId: string; name: string; purpose?: string }
   | { kind: 'handoff'; key: string; botId: string; note?: string; reason?: string }
@@ -19,9 +19,9 @@ export function pendingItemsOf(team: TeamState | null): PendingItem[] {
   const items: PendingItem[] = []
 
   for (const [sessionId, question] of Object.entries(team.questions ?? {})) {
-    const bot = botBySession.get(sessionId)
+    const bot = question?.botId === undefined ? botBySession.get(sessionId) : botById.get(question.botId)
     if (bot !== undefined && question !== undefined) {
-      items.push({ kind: 'question', key: `q-${question.id}`, botId: bot.id, summary: question.question })
+      items.push({ kind: 'question', key: `q-${question.id}`, botId: bot.id, ...(question.roomId === undefined ? {} : { roomId: question.roomId, rootSeq: question.threadId }), summary: question.question })
     }
   }
   for (const approval of team.work?.approvals ?? []) {
@@ -31,6 +31,7 @@ export function pendingItemsOf(team: TeamState | null): PendingItem[] {
       key: `a-${approval.id}`,
       botId: approval.botId,
       roomId: approval.roomId,
+      ...(approval.threadId === undefined ? {} : { rootSeq: approval.threadId }),
       summary: [approval.tool, approval.reason].filter(Boolean).join(' · '),
     })
   }
@@ -79,5 +80,5 @@ export function botHasPending(team: TeamState | null, bot: Bot): boolean {
 }
 
 export function roomHasPending(team: TeamState | null, room: Room): boolean {
-  return pendingItemsOf(team).some(item => item.kind === 'approval' && item.roomId === room.id)
+  return pendingItemsOf(team).some(item => (item.kind === 'approval' || item.kind === 'question') && item.roomId === room.id)
 }

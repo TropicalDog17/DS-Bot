@@ -202,7 +202,7 @@ function ChatScreenB({ route, navigation }: any) {
     </View>
   )
   const onMissing = () => { void SecureStore.deleteItemAsync(LAST_KEY); if (fallback !== undefined) navigation.setParams({ kind: 'bot', id: fallback.id }) }
-  return <ChatView key={`${computer?.hostDeviceId ?? ''}:${kind}:${id}`} bot={bot} room={room} header={header} onMissing={onMissing} />
+  return <ChatView key={`${computer?.hostDeviceId ?? ''}:${kind}:${id}`} bot={bot} room={room} header={header} onMissing={onMissing} initialRoot={params?.rootSeq} onCloseRoot={() => navigation.setParams({ rootSeq: undefined })} />
 }
 
 function NeedsSheet({ navigation }: any) {
@@ -270,12 +270,12 @@ function NoticeBanner() {
     return onFeed((event, data) => {
       if (event !== 'notice' || AppState.currentState === 'background' || !NOTICE_BANNER_KINDS.has(String(data?.kind ?? '')) || !banners.current) return
       const target: ChatTarget = data.roomId !== undefined && data.roomId !== null
-        ? { kind: 'room', id: data.roomId }
+        ? { kind: 'room', id: data.roomId, ...(Number.isInteger(data.rootSeq) ? { rootSeq: data.rootSeq } : {}) }
         : { kind: 'bot', id: data.botId ?? '' }
       if (!target.id) return
       // The chat on screen already shows its own messages and cards.
       const active = activeChatTarget(navigation.getState(), fallbackRef.current)
-      if (active?.kind === target.kind && active.id === target.id) return
+      if (active?.kind === target.kind && active.id === target.id && active.rootSeq === target.rootSeq) return
       const body = typeof data.text === 'string' && data.text.length > 0
         ? data.text
         : data.kind === 'done' ? t('Finished') : t('New reply')
@@ -318,7 +318,8 @@ function PhoneNotifications({ hostId }: { hostId: string }) {
     const open = () => {
       if (!navigation.getState()?.routes.length) return false
       drawer.close()
-      openChat(navigation, destination.target)
+      if (destination.target.kind === 'board') navigation.navigate('Board', { cardId: destination.target.id })
+      else openChat(navigation, destination.target)
       clearLastNotificationResponse()
       return true
     }

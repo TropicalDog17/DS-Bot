@@ -26,9 +26,9 @@ async function prepare(asset: ImagePicker.ImagePickerAsset): Promise<Photo> {
 // shadow; send is a 36px accent circle. While the Bot runs and the draft is
 // empty a stop button shows instead of send. "+" adds photos when the
 // computer takes them.
-export function Composer({ name, running, canStop, canAttach, onSend, onStop, p }: {
-  name: string; running: boolean; canStop: boolean; canAttach: boolean
-  onSend: (text: string, photos: Photo[]) => Promise<void>; onStop: () => void; p: Palette
+export function Composer({ name, running, canQueue, canStop, canAttach, onSend, onStop, p }: {
+  name: string; running: boolean; canQueue: boolean; canStop: boolean; canAttach: boolean
+  onSend: (text: string, photos: Photo[], intent: 'auto' | 'queue') => Promise<void>; onStop: () => void; p: Palette
 }) {
   const [text, setText] = useState('')
   const [photos, setPhotos] = useState<Photo[]>([])
@@ -42,12 +42,12 @@ export function Composer({ name, running, canStop, canAttach, onSend, onStop, p 
   const draft = text.trim()
   const ready = (draft !== '' || photos.length > 0) && !preparing
   // The message shows in the chat at once; the composer is free for the next one.
-  const send = () => {
+  const send = (intent: 'auto' | 'queue') => {
     if (!ready) return
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
     const sending = photos
     setText(''); setPhotos([])
-    void onSend(draft, sending)
+    void onSend(draft, sending, intent)
   }
   const pick = async () => {
     setPickError(null)
@@ -93,11 +93,16 @@ export function Composer({ name, running, canStop, canAttach, onSend, onStop, p 
                 style={[styles.send, { backgroundColor: p.accent }]}>
                 <StopIcon size={14} />
               </Pressable>
-            : <Pressable accessibilityRole="button" accessibilityLabel={t('Send')} disabled={!ready} onPress={send} hitSlop={6}
+            : <Pressable accessibilityRole="button" accessibilityLabel={t('Send')} disabled={!ready} onPress={() => send('auto')} hitSlop={6}
                 style={[styles.send, { backgroundColor: p.accent, opacity: ready ? 1 : 0.35 }]}>
                 <ArrowUpIcon size={18} />
               </Pressable>}
         </View>
+        {running && canQueue && ready ? (
+          <Pressable accessibilityRole="button" onPress={() => send('queue')} style={{ alignSelf: 'flex-end', padding: 8 }}>
+            <Text style={[typeScale.small, { color: p.ink2 }]}>{t('Send after this turn')}</Text>
+          </Pressable>
+        ) : null}
       </View>
     </View>
   )

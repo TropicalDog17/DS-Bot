@@ -231,28 +231,21 @@ export function install(rt) {
     void rm(join(rt.home, 'group-logs', `${oldLogName(roomId)}.jsonl`), { force: true }).catch(() => {})
   }
 
-  const roomLineListeners = new Set<(...args: any[]) => void>()
   const say = (room, line) => {
     ensureRoomLog(room)
     room.seq += 1
     const record = { ...line, seq: room.seq, time: line.time ?? Date.now() }
     rt.ledger.append(bookOf(room.id), record)
-    rt.roomLineAdded?.(room, record)
     if (Number.isInteger(record.threadId)) {
       const cached = threadSummaryCache.get(room.id)
       if (cached !== undefined) trackThreadSummary(cached, record)
       ;(room.threadTouched ??= {})[record.threadId] = record.time
-      if (!memberLine(record)) return record
-      for (const listener of roomLineListeners) {
-        try { listener(room, record) } catch (error) { rt.warn('ds-bot: room line listener failed: %s', error) }
-      }
-      return record
+    } else if (memberLine(record)) {
+      room.log = [...room.log, cutLine(record)].slice(-ROOM_LOG_MAX)
     }
-    if (!memberLine(record)) return record
-    room.log = [...room.log, cutLine(record)].slice(-ROOM_LOG_MAX)
-    for (const listener of roomLineListeners) {
-      try { listener(room, record) } catch (error) { rt.warn('ds-bot: room line listener failed: %s', error) }
-    }
+    const book = bookOf(room.id)
+    const root = record.threadId === undefined ? undefined : rt.ledger.record(book, record.threadId)
+    rt.roomDelivery?.(room, record, root, rt.ledger.written(book))
     return record
   }
 
@@ -331,10 +324,7 @@ export function install(rt) {
   Object.assign(rt, {
     keepGroupLine, dropGroupLines, groupRows, groupRowsView: rowsView, groupThreadRowsView: threadRowsView, groupSearch,
     logRoom: (room, line) => say(room, line),
-    onRoomLine: (listener) => {
-      roomLineListeners.add(listener)
-      return () => roomLineListeners.delete(listener)
-    },
+    roomRoots: id => rt.ledger.records(bookOf(id)).filter(line => line.threadId === undefined && line.event === undefined && line.kind === undefined),
     groupLinesAfter: async (roomId, since) => rt.ledger.after(bookOf(roomId), since).filter(memberLine),
     groupLine: async (roomId, seq) => {
       const record = rt.ledger.record(bookOf(roomId), seq)
@@ -793,7 +783,7 @@ export function install(rt) {
       signal.addEventListener('abort', () => finish(null), { once: true })
     })
     try {
-      await rt.dispatch.sendGroupTurn({ toId: member.id, sessionId, roomId: room.id, exchangeId, note, text, images, files, requests, steer: busy, ...(by ? { askedBy: by } : {}) })
+      await rt.dispatch.sendGroupTurn({ toId: member.id, sessionId, roomId: room.id, exchangeId, note, text, images, files, requests, threadId: round.threadId, ...(by ? { askedBy: by } : {}) })
       if (round.threadId !== undefined) {
         room.threadSeen ??= {}
         room.threadSeen[round.threadId] ??= {}
@@ -1213,7 +1203,7 @@ export function install(rt) {
       }
       if (post.botId !== undefined) continue
       const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      say(room, { who: 'User', text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.via === undefined ? {} : { via: post.via }), ...(threadId === undefined ? { session: true } : { threadId }) })
+      say(room, { who: 'User', text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.via === undefined ? {} : { via: post.via }), ...(post.request === undefined ? {} : { request: post.request }), ...(threadId === undefined ? { session: true } : { threadId }) })
       unpauseRoomIdle(room)
       round.userMessage = true
       const { all, found } = mentionsIn(post.text ?? '', members)
@@ -1231,6 +1221,7 @@ export function install(rt) {
   }, 'ds-bot: group rounds')
 
   function startRound(room, queued, agent, key = randomUUID(), threadId?) {
+    rt.roomTurnState?.(room, threadId, 'running')
     const controller = new AbortController()
     const holder: Record<string, any> = { roomId: room.id, ...(threadId === undefined ? {} : { threadId }), slots: [], starting: true, abort: controller }
     holder.ready = new Promise((resolve) => { holder.settle = resolve })
@@ -1240,6 +1231,7 @@ export function install(rt) {
       .finally(() => {
         holder.settle(undefined)
         if (rt.roomProgress.get(key) === holder) rt.roomProgress.delete(key)
+        rt.roomTurnState?.(room, threadId, 'idle')
       })
     const runs = roundRuns.get(room.id) ?? new Set()
     runs.add(run)
@@ -1382,7 +1374,7 @@ export function install(rt) {
     }
   }
 
-  rt.sendGroupThread = async (roomId, rootSeq, text, options: { mentions?: any } = {}) => {
+  rt.sendGroupThread = async (roomId, rootSeq, text, options: { mentions?: any; origin?: any; requestId?: string } = {}) => {
     const readOnly = rt.readOnly?.()
     if (readOnly !== undefined) throw Object.assign(new Error(readOnly), { code: 'bot/read-only' })
     const room = rt.roomOf(roomId)
@@ -1394,7 +1386,9 @@ export function install(rt) {
     if (Number.isInteger(rootRecord.threadId)) throw Object.assign(new Error('Replies can only be added to a top-level message'), { code: 'bot/invalid' })
     const clean = String(text ?? '').trim()
     if (clean === '') throw Object.assign(new Error('Write a message first'), { code: 'bot/invalid' })
-    const post: Record<string, any> = { text: clean, ...(options.mentions ? { mentions: options.mentions } : {}) }
+    rt.closeCardsForRoom(roomId, rootSeq, 'replied')
+    if (options.origin !== undefined) rt.recordSurfaceUse(roomId, options.origin)
+    const post: Record<string, any> = { text: clean, ...(options.mentions ? { mentions: options.mentions } : {}), ...(options.requestId === undefined ? {} : { request: options.requestId }) }
     const running = runningRound(room.id, rootSeq)
     const scope = scopeOf(room.id, rootSeq)
     if (running !== undefined) {
@@ -1580,22 +1574,35 @@ export function install(rt) {
 
   async function postToRoom(room, sender, text, extra: Record<string, any> = {}, files = []) {
     const noticeOnly = extra.resumed === true || extra.stopped === true || (extra.failed !== undefined && !extra.askedBy)
-    const running = [...rt.roomProgress.values()].find(round => round.roomId === room.id
+    const { threadId } = extra
+    const threadTag = threadId === undefined ? {} : { threadId }
+    const running = [...rt.roomProgress.values()].find(round => round.roomId === room.id && round.threadId === threadId
       && (noticeOnly ? !round.starting : round.nudge !== undefined && !round.closed && !round.abort?.signal.aborted))
     if (running !== undefined) {
       if (extra.failed !== undefined) {
         running.failed.push(sender.name)
       } else if (extra.resumed === true || extra.stopped === true || extra.done === true) {
         const kind = extra.done === true ? 'done' : extra.stopped === true ? 'stopped' : extra.again === true ? 'cut' : 'resumed'
-        say(room, { who: sender.name, botId: sender.id, kind, text: '', ...(extra.changes === undefined ? {} : { changes: extra.changes }) })
+        say(room, { who: sender.name, botId: sender.id, kind, text: '', ...threadTag, ...(extra.changes === undefined ? {} : { changes: extra.changes }) })
       } else {
         const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
-        say(room, { who: sender.name, botId: sender.id, text: line, ...(files.length > 0 ? { files } : {}), ...(extra.claims === undefined ? {} : { claims: extra.claims }), ...(extra.changes === undefined ? {} : { changes: extra.changes }) })
+        say(room, { who: sender.name, botId: sender.id, text: line, ...threadTag, ...(files.length > 0 ? { files } : {}), ...(extra.claims === undefined ? {} : { claims: extra.claims }), ...(extra.changes === undefined ? {} : { changes: extra.changes }) })
         if (extra.batch !== undefined && line !== '') recordResult(extra.batch, sender.name, room.seq)
       }
       callPost(room, running, sender, text, extra)
       if (extra.batchEnd) closeBatch(extra.batch)
       await rt.save()
+      return
+    }
+    if (threadId !== undefined) {
+      if (extra.failed !== undefined) return
+      if (noticeOnly || extra.done === true) {
+        const kind = extra.done === true ? 'done' : extra.stopped === true ? 'stopped' : extra.again === true ? 'cut' : 'resumed'
+        say(room, { who: sender.name, botId: sender.id, kind, text: '', ...threadTag, ...(extra.changes === undefined ? {} : { changes: extra.changes }) })
+        await rt.save()
+        return
+      }
+      await startRound(room, [{ ...extra, botId: sender.id, name: sender.name, text, files }], undefined, undefined, threadId)
       return
     }
     const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
@@ -1612,16 +1619,18 @@ export function install(rt) {
     const room = rt.roomOf(owner?.roomId ?? info.roomId)
     const member = rt.botOf(owner?.botId)
     if (room === undefined || member === undefined || !room.members.includes(member.id)) return
+    const threadId = owner?.threadId ?? info.threadId
+    const threadTag = threadId === undefined ? {} : { threadId }
     const text = stripOwnName(member.name, reply)
     if (rt.hasSubagents?.(sessionId) === true) {
       if (!isPass(text)) {
         const calls = callsIn(room, member, text)
-        await postToRoom(room, member, text, { progress: true, ...(!calls ? { quiet: true } : {}) })
+        await postToRoom(room, member, text, { progress: true, ...threadTag, ...(!calls ? { quiet: true } : {}) })
           .catch(error => rt.warn('ds-bot: subagent progress from %s failed: %s', member.name, error))
       }
       return
     }
-    const batch = batchOfTurn(room.id, member.id, info)
+    const batch = threadId === undefined ? batchOfTurn(room.id, member.id, info) : undefined
     const askedBy = info.role === 'room' ? info.askedBy : (info.askedBy ?? batch?.by)
     const named = mentionsIn(text, room.members.map(rt.botOf).filter(Boolean)).found.filter(bot => bot.id !== member.id)
     let waitingPeers = false
@@ -1641,12 +1650,12 @@ export function install(rt) {
     const claims = isPass(text) ? undefined : claimsOf(session, text, toolCount > 0, named.length > 0)
     const changes = await rt.turnChanges?.(sessionId)
     const moved = extra => (changes === undefined ? extra : { ...extra, changes })
-    const post = (body, extra) => postToRoom(room, member, body, { late: true, ...moved(extra), ...inBatch, ...(claims === undefined ? {} : { claims }) })
+    const post = (body, extra) => postToRoom(room, member, body, { late: true, ...threadTag, ...moved(extra), ...inBatch, ...(claims === undefined ? {} : { claims }) })
       .catch((error) => {
         if (batch !== undefined) closeBatch(batch.key)
         rt.warn('ds-bot: late group reply from %s failed: %s', member.name, error)
       })
-    const lateDone = (extra = {}) => postToRoom(room, member, '', { late: true, done: true, ...moved(extra), ...(askedBy ? { askedBy } : {}) })
+    const lateDone = (extra = {}) => postToRoom(room, member, '', { late: true, done: true, ...threadTag, ...moved(extra), ...(askedBy ? { askedBy } : {}) })
       .catch(error => rt.warn('ds-bot: late completion from %s failed: %s', member.name, error))
     if (waitingPeers && named.length === 0) {
       if (!isPass(text)) await post(text, { quiet: true })
@@ -1681,15 +1690,16 @@ export function install(rt) {
     const { room, member } = memberIn(sessionId, info) ?? {}
     if (room === undefined) return
     ensureRoomLog(room)
+    const threadId = rt.groupOwners.get(sessionId)?.threadId ?? info?.threadId
     const calls = callsIn(room, member, text)
-    const running = [...rt.roomProgress.values()].find(round => round.roomId === room.id)
+    const running = runningRound(room.id, threadId)
     if (!calls && running !== undefined) {
-      postInRound(room, member, text)
+      postInRound(room, member, text, undefined, undefined, undefined, threadId)
       return
     }
     const quiet = !calls
     await rt.save()
-    await postToRoom(room, member, text, { progress: true, ...(quiet ? { quiet: true } : {}) })
+    await postToRoom(room, member, text, { progress: true, threadId, ...(quiet ? { quiet: true } : {}) })
   }
 
   const held = new Map()
@@ -1775,15 +1785,16 @@ export function install(rt) {
     const room = rt.roomOf(owner?.roomId ?? info.roomId)
     const member = rt.botOf(owner?.botId)
     if (room === undefined || member === undefined || !room.members.includes(member.id)) return
-    const owed = info.askedBy !== undefined ? [batchOf(room.id, member.id, info.askedBy)].filter(Boolean) : batchesOf(room.id, member.id)
+    const threadId = owner?.threadId ?? info.threadId
+    const owed = threadId !== undefined ? [] : info.askedBy !== undefined ? [batchOf(room.id, member.id, info.askedBy)].filter(Boolean) : batchesOf(room.id, member.id)
     for (const batch of owed) leaveBatch(room, batch, member.id, { keep: true })
     const woken = owed.find(batch => batch.pending.length === 0 && batch.done.length > 0 && !batch.answered)
     for (const batch of owed) if (batch !== woken) closeBatch(batch.key)
     const wakeCaller = woken?.by
     const { code, status, message } = failure
-    noteFailure(room, member, failure)
+    noteFailure(room, member, failure, threadId)
     await postToRoom(room, member, `Could not finish: its model call failed (${failureLine(failure)}).`, {
-      late: true,
+      late: true, threadId,
       ...(wakeCaller ? { askedBy: wakeCaller, batch: woken.key, batchEnd: true } : { quiet: true }),
       failed: { code, ...(status ? { status } : {}), message },
     }).catch((error) => {

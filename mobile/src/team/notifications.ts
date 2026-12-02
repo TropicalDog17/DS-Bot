@@ -1,5 +1,3 @@
-import type { TeamState } from '../connection.ts'
-import { pendingItemsOf } from '../nav/pending.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
 import { t } from '../ui/i18n.ts'
 
@@ -8,22 +6,25 @@ export function androidNotificationStatus(sdk: number, granted: boolean): 'Allow
   return granted ? 'Allowed' : 'Allow'
 }
 
+export type NotificationTarget = ChatTarget | { kind: 'board'; id: string }
+
 export interface PhoneNotification {
   key: string
-  target: ChatTarget
+  target: NotificationTarget
   title: string
   body: string
   own?: boolean
+  cardKey?: string
 }
 
 export function messageNotification(boot: string, value: unknown): PhoneNotification | undefined {
   const notice = value as {
     kind?: string; seq?: number; botId?: string; roomId?: string
-    name?: string; title?: string; text?: string; role?: string; own?: boolean
+    name?: string; title?: string; text?: string; role?: string; own?: boolean; rootSeq?: number
   } | null
   if ((notice?.kind !== 'message' && notice?.kind !== 'group') || !Number.isSafeInteger(notice.seq)) return undefined
-  const target: ChatTarget = notice.kind === 'group'
-    ? { kind: 'room', id: notice.roomId ?? '' }
+  const target: NotificationTarget = notice.kind === 'group'
+    ? { kind: 'room', id: notice.roomId ?? '', ...(Number.isInteger(notice.rootSeq) ? { rootSeq: notice.rootSeq } : {}) }
     : { kind: 'bot', id: notice.botId ?? '' }
   if (typeof target.id !== 'string' || target.id === '') return undefined
   const title = notice.kind === 'group' ? notice.title : notice.name
@@ -36,19 +37,19 @@ export function messageNotification(boot: string, value: unknown): PhoneNotifica
   }
 }
 
-export function pendingNotifications(team: TeamState): PhoneNotification[] {
-  return pendingItemsOf(team).flatMap(item => {
-    const roomId = item.kind === 'approval' ? item.roomId : undefined
-    const target: ChatTarget = roomId ? { kind: 'room', id: roomId } : { kind: 'bot', id: item.botId }
-    const bot = team.bots.find(entry => entry.id === item.botId)
-    const room = team.rooms?.find(entry => entry.id === roomId)
-    const title = room?.name ?? bot?.name ?? 'DS Bot'
-    const body = item.kind === 'question' ? t('A question needs your answer')
-      : item.kind === 'approval' ? t('A request needs your approval')
-      : item.kind === 'secret' ? t('A secret request needs your attention')
-      : undefined
-    return body === undefined ? [] : [{ key: item.key, target, title, body }]
-  })
+export function cardNotification(value: unknown): PhoneNotification | undefined {
+  const notice = value as { key?: string; kind?: string; botId?: string; roomId?: string; name?: string; title?: string; text?: string; cardId?: string; rootSeq?: number } | null
+  if (typeof notice?.key !== 'string' || typeof notice.kind !== 'string' || notice.kind === 'view') return undefined
+  const target: NotificationTarget = notice.kind === 'board'
+    ? { kind: 'board', id: notice.cardId ?? '' }
+    : notice.roomId === undefined ? { kind: 'bot', id: notice.botId ?? '' } : { kind: 'room', id: notice.roomId, ...(Number.isInteger(notice.rootSeq) ? { rootSeq: notice.rootSeq } : {}) }
+  if (target.id === '') return undefined
+  return {
+    key: notice.key, cardKey: notice.key, target, title: notice.title ?? notice.name ?? 'DS Bot',
+    body: notice.kind === 'approval' ? t('A request needs your approval')
+      : notice.kind === 'secret' ? t('A secret request needs your attention')
+        : notice.text || t('A question needs your answer'),
+  }
 }
 
 export function selectNotifications(

@@ -90,7 +90,7 @@ function ownerPeer(signal = new AbortController().signal) {
 test('hello omits rpc capability and endpoints without a Typert Gateway', async (t) => {
   const { call, stop } = startHost()
   t.after(stop)
-  const reply = await call('hello', { api: [1], client: 'dsh-go', platform: 'android' })
+  const reply = await call('hello', { api: [API_VERSION], client: 'dsh-go', platform: 'android' })
   assert.equal(reply.ok, true)
   assert.equal(reply.value.api, API_VERSION)
   assert.deepEqual(reply.value.capabilities, CAPABILITIES)
@@ -294,16 +294,16 @@ test('createRemoteService serves dsBot/call and dsBot/feed through real DSH Type
 
   const callReply = await gateway.dispatchRpc(
     `${RPC_NAMESPACE}/call`,
-    { args: { endpoint: 'hello', payload: { api: [1], client: 'dsh-go' } } },
+    { args: { endpoint: 'hello', payload: { api: [API_VERSION], client: 'dsh-go' } } },
     new AbortController().signal,
     ownerPeer(),
   )
   assert.equal(callReply.ok, true)
   assert.deepEqual(callReply.value, {
     ok: true,
-    value: { endpoint: 'hello', payload: { api: [1], client: 'dsh-go' } },
+    value: { endpoint: 'hello', payload: { api: [API_VERSION], client: 'dsh-go' } },
   })
-  assert.deepEqual(received[0], { endpoint: 'hello', payload: { api: [1], client: 'dsh-go' }, aborted: false })
+  assert.deepEqual(received[0], { endpoint: 'hello', payload: { api: [API_VERSION], client: 'dsh-go' }, aborted: false })
 
   const omittedPayload = await gateway.dispatchRpc(
     `${RPC_NAMESPACE}/call`,
@@ -480,7 +480,7 @@ test('full ds-bot runtime serves real hello, state and live feed through TypertG
 
   const rpcHello = await gateway.dispatchRpc(
     'dsBot/call',
-    { args: { endpoint: 'hello', payload: { api: [1], client: 'dsh-go' } } },
+    { args: { endpoint: 'hello', payload: { api: [API_VERSION], client: 'dsh-go' } } },
     new AbortController().signal,
     ownerPeer(),
   )
@@ -594,7 +594,7 @@ test('plugin entry tracks late TypertGatewayService mount and disposal in hello'
     return response.json()
   }
 
-  const before = await callHttp('hello', { api: [1] })
+  const before = await callHttp('hello', { api: [API_VERSION] })
   assert.equal(before.value.capabilities.includes('rpc'), false)
   assert.equal(before.value.rpc, undefined)
 
@@ -604,13 +604,13 @@ test('plugin entry tracks late TypertGatewayService mount and disposal in hello'
   assert.equal(root.typertGateway.claimsEndpoint('dsBot/call'), true)
   assert.equal(root.typertGateway.claimsEndpoint('dsBot/feed'), true)
 
-  const afterHttp = await callHttp('hello', { api: [1] })
+  const afterHttp = await callHttp('hello', { api: [API_VERSION] })
   assert.equal(afterHttp.value.capabilities.includes('rpc'), true)
   assert.deepEqual(afterHttp.value.rpc, { call: 'dsBot/call', feed: 'dsBot/feed' })
 
   const reply = await root.typertGateway.dispatchRpc(
     'dsBot/call',
-    { args: { endpoint: 'hello', payload: { api: [1] } } },
+    { args: { endpoint: 'hello', payload: { api: [API_VERSION] } } },
     new AbortController().signal,
     ownerPeer(),
   )
@@ -638,7 +638,7 @@ test('plugin entry tracks late TypertGatewayService mount and disposal in hello'
   const gwEnded = await gwPending
   assert.equal(gwEnded.done, true)
   await tick()
-  const disposed = await callHttp('hello', { api: [1] })
+  const disposed = await callHttp('hello', { api: [API_VERSION] })
   assert.equal(disposed.value.capabilities.includes('rpc'), false)
   assert.equal(disposed.value.rpc, undefined)
 })

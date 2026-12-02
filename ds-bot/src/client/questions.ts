@@ -409,7 +409,7 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
       onFail: () => clearJustAnswered('question', question.id),
     })
   }
-  const onDismiss = () => run(() => actions.dismissQuestion(sessionId))
+  const onDismiss = () => run(() => actions.dismissQuestion(sessionId, question.id))
   return h('div', { ref: boxRef, className: bare ? 'bt-q-hold' : (inline ? 'bt-q-inline' : 'bt-q-dock') },
     h(viewFor(question), { key: question.id, question, onAnswer, onDismiss, onInteract: hold, busy, ownAnswer: question.allowCustom === true, raised: !inline, enterToSend }))
 }
@@ -438,6 +438,12 @@ export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions,
 
 export function QuestionDock({ sessionId, useRoster, useCards, useHeldCards, actions }) {
   const question = useRoster(value => value.questions?.[sessionId])
+  const roomQuestions = useRoster(value => {
+    const room = value.roomsById?.[sessionId]
+    if (room === undefined) return ''
+    return JSON.stringify(Object.values<{ roomId?: string; threadId?: number }>(value.questions ?? {})
+      .filter(card => card.roomId === room.id && card.threadId === undefined))
+  })
   const enterToSend = useRoster(value => sendsOnEnter(value.prefs))
   const drawn = useCards?.(state => state[sessionId]?.[question?.callId] > 0) === true
   const held = useHeldCards?.(state => state[sessionId]?.[heldCardKey('question', question?.id)] > 0) === true
@@ -461,6 +467,7 @@ export function QuestionDock({ sessionId, useRoster, useCards, useHeldCards, act
     if (exiting) setExiting(null)
     return undefined
   }, [sessionId, question?.id, visible])
+  if (roomQuestions !== '') return JSON.parse(roomQuestions).map(card => h(PendingQuestion, { key: card.id, sessionId: card.sessionId, question: card, actions, inline: false, enterToSend }))
   if (!visible) {
     if (question === undefined && exiting) {
       return h('div', { className: 'bt-q-dock', 'data-leaving': '' },

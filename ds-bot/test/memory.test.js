@@ -2294,6 +2294,8 @@ const postToGroup = async (ctx, texts) => {
     for (const listener of ctx.listeners.get('session/event')) listener({ id: 'r1' }, event)
   }
   await rt.teamTools.find(d => d.name === 'group_relay').execute({}, { agent: { id: 'r1' }, callId: 'relay', signal: AbortSignal.abort() })
+  await Promise.all(rt.roomRounds('r1'))
+  await rt.ledger.flush('group-r1')
 }
 
 test('a queued review keeps the group lines that leave the log while it waits', async (t) => {

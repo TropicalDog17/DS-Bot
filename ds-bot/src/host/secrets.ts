@@ -362,6 +362,8 @@ export function install(rt) {
   ].join(' ')
 
   function settle(botId, request, status) {
+    const outcome = status === 'canceled' ? 'dismissed' : 'answered'
+    rt.cardEvent('card.closed', 'secret', request.sessionId, { ...request, botId }, { outcome })
     request.status = status
     request.settledAt = Date.now()
     if (status === 'saved' || status === 'allowed') request.scope = secrets.get(request.name)?.scope ?? 'all'
@@ -589,6 +591,9 @@ export function install(rt) {
   function forgetBotSecrets(botId) {
     return mutate(async () => {
       await loadSecrets()
+      for (const request of state.secretRequests?.[botId] ?? []) {
+        if (request.status === 'pending') rt.cardEvent('card.closed', 'secret', request.sessionId, { ...request, botId }, { outcome: 'removed' })
+      }
       if (state.secretRequests !== undefined) delete state.secretRequests[botId]
       let touched = false
       for (const secret of secrets.values()) {
@@ -641,8 +646,7 @@ export function install(rt) {
       const now = Date.now()
       for (const request of list) {
         if (request.status === 'pending' && request.name === name) {
-          request.status = 'canceled'
-          request.settledAt = now
+          settle(bot.id, request, 'canceled')
         }
       }
       list.push({
@@ -655,6 +659,7 @@ export function install(rt) {
         status: 'pending',
         askedAt: now,
       })
+      rt.cardEvent('card.open', 'secret', id, { ...list.at(-1), botId: bot.id })
       trimRequests(list)
       await rt.save()
       exec.concludeTurn?.()

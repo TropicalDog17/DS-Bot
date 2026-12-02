@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { after, before, test } from 'node:test'
+import { API_VERSION } from '../api-version.ts'
 import type { TeamState } from '../connection.ts'
 import { pendingCountOf } from '../nav/pending.ts'
 
@@ -133,7 +134,10 @@ function mountUseTeamLink(options: {
     },
     callBot: async (_client: unknown, endpoint: string, payload: unknown) => {
       if (endpoint === 'state') return options.onStateCall(payload as { since?: number; live?: string })
-      if (endpoint === 'hello') return options.onHelloCall ? options.onHelloCall() : { api: 1, capabilities: [], boot: 'boot-1', seq: 0 }
+      if (endpoint === 'hello') {
+        assert.deepEqual(payload, { api: [API_VERSION] })
+        return options.onHelloCall ? options.onHelloCall() : { api: API_VERSION, capabilities: [], boot: 'boot-1', seq: 0 }
+      }
       if (endpoint === 'notices') return { reset: false, notices: [] }
       return {}
     },
@@ -300,7 +304,7 @@ test('useTeamLink reconciles settled approvals and browserHolds via refresh and 
   assert.equal(pendingCountOf(h.render().team), 0)
 })
 
-test('useTeamLink keeps connection retry timer when initial handshake fails before concurrent poll rejects', async (t) => {
+test('useTeamLink retries an incompatible host without polling it before the handshake', async (t) => {
   const scheduled: { id: number; ms: number; run: () => void }[] = []
   const origSetTimeout = globalThis.setTimeout
   const origClearTimeout = globalThis.clearTimeout
@@ -328,19 +332,14 @@ test('useTeamLink keeps connection retry timer when initial handshake fails befo
   let openCount = 0
   let attempt = 0
   let stateCalls = 0
-  let rejectFirstState!: (err: Error) => void
   const h = mountUseTeamLink({
     onOpen() { openCount += 1 },
     async onHelloCall() {
       attempt += 1
-      if (attempt === 1) throw new Error('handshake failed')
-      return { api: 1, capabilities: [], boot: 'boot-1', seq: 0 }
+      return { api: attempt === 1 ? API_VERSION - 1 : API_VERSION, capabilities: [], boot: 'boot-1', seq: 0 }
     },
     async onStateCall() {
       stateCalls += 1
-      if (stateCalls === 1) {
-        return new Promise<TeamState>((_resolve, reject) => { rejectFirstState = reject })
-      }
       return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} }
     },
   })
@@ -348,20 +347,18 @@ test('useTeamLink keeps connection retry timer when initial handshake fails befo
   h.render()
   await new Promise(resolve => origSetTimeout(resolve, 20))
 
-  // First hello failed, so connect() scheduled a 2_000ms retry timer.
-  // Now the concurrent first poll rejects because the socket closed: it MUST NOT cancel the 2_000ms retry timer!
-  rejectFirstState(new Error('closed'))
-  await new Promise(resolve => origSetTimeout(resolve, 20))
-
+  assert.equal(stateCalls, 0, 'an incompatible host is never polled')
+  assert.equal(h.render().online, false)
   const retryEntry = scheduled.find(entry => entry.ms === 2_000)
   assert.ok(retryEntry, 'expected 2_000ms reconnect timer to be scheduled')
-  assert.equal(timers.get(retryEntry.id)?.cleared, false, 'failed concurrent poll must not cancel connect retry timer')
-  assert.equal(scheduled.some(entry => entry.ms === 15_000 && !timers.get(entry.id)?.cleared), false, 'closed handshake client must not schedule 15_000ms poll timer')
+  assert.equal(timers.get(retryEntry.id)?.cleared, false)
+  assert.equal(scheduled.some(entry => entry.ms === 15_000 && !timers.get(entry.id)?.cleared), false)
 
   // Firing the retry timer reconnects and loads state.
   retryEntry.run()
   await new Promise(resolve => origSetTimeout(resolve, 20))
   assert.equal(openCount, 2)
+  assert.equal(stateCalls, 1)
   const reconnected = h.render()
   assert.equal(reconnected.online, true)
   assert.equal(reconnected.team?.revision, 1)

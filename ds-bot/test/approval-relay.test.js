@@ -27,6 +27,8 @@ function host({ info, works = {}, mainBotIds = ['chief'] } = {}) {
     workOf: entry => (entry.role === 'request' ? entry.exchangeId : entry.work),
     dispatch: { sendNotice: async (args) => { sent.push(args) } },
     warn() {},
+    cardEvent() {},
+    async save() {},
   }
   install(rt)
   const ask = (sessionId, { tool = 'bash', reason = 'rm -rf build' } = {}) => {

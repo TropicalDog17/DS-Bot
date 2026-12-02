@@ -56,6 +56,7 @@ export function fakeContext({ services = {} } = {}) {
     contexts,
     logger: { warn() {}, info() {} },
     get: name => services[name],
+    sessions: { flush: async () => {} },
     // As in real cordis: the plugin does not inject this service, so reading it throws.
     get subagents() { throw new Error('cannot get property "subagents" without inject') },
     // The real ctx guards plain access with `inject`; service() reads this.

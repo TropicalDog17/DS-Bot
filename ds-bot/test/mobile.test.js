@@ -131,9 +131,9 @@ const relayResult = (seq, callId, result) => ({ seq, time: seq, type: 'tool/resu
 test('hello names the API version both sides speak, the capabilities and the notice cursor', async (t) => {
   const { call, stop } = start()
   t.after(stop)
-  const hello = (await call('hello', { client: { name: 'dsh-go', version: '1.0.0' }, api: [1] })).value
+  const hello = (await call('hello', { client: { name: 'dsh-go', version: '1.0.0' }, api: [API_VERSION] })).value
   assert.equal(hello.api, API_VERSION)
-  assert.equal(hello.apiMin, 1)
+  assert.equal(hello.apiMin, API_VERSION)
   assert.equal(hello.plugin.name, 'ds-bot')
   assert.match(hello.plugin.version, /^\d+\.\d+\.\d+/)
   assert.deepEqual(hello.capabilities, CAPABILITIES)
@@ -144,7 +144,7 @@ test('hello names the API version both sides speak, the capabilities and the not
   const later = (await call('hello', { api: [7] })).value
   assert.equal(later.api, null)
   assert.equal(later.apiMax, API_VERSION)
-  assert.equal((await call('hello', {})).value.api, API_VERSION)
+  assert.equal((await call('hello', {})).value.api, null)
 })
 
 test('roomItems turns a group Session into speaker-attributed items, oldest first', () => {
@@ -190,6 +190,7 @@ test('a group round logs notices a returning client reads back, and the feed say
   assert.equal(hello.data.api, API_VERSION)
   assert.equal(hello.data.boot, boot)
 
+  rt.state.prefs.pushSurface = 'phone'
   sent.length = 0
   for (const def of rt.teamTools) ctx.tools.register(def)
   history[room.id] = [user(1, 'Start'), relayCall(2, 'call-1')]
@@ -212,6 +213,7 @@ test('a group round logs notices a returning client reads back, and the feed say
   assert.equal(done.running, false)
   assert.equal(done.cursor, null)
 
+  await rt.save()
   const caught = (await call('notices', { boot, since: 0 })).value
   assert.equal(caught.reset, false)
   const groupNotices = caught.notices.filter(notice => notice.kind === 'group')
@@ -235,6 +237,7 @@ test('a Bot\'s own chat message and its question card are notices; a hidden Bot-
   const { boot, seq } = (await call('hello', {})).value
   const chat = rt.chatOf(writer.id)
   await emit(chat, { type: 'assistant/message', data: { turn: 3, message: { content: [{ type: 'text', text: `Report:\n\n${'x'.repeat(400)}` }] } } })
+  await emit(chat, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
   rt.state.exchangeTurns[chat] = [4]
   await emit(chat, { type: 'assistant/message', data: { turn: 4, message: { content: [{ type: 'text', text: 'to another Bot' }] } } })
   for (const def of rt.teamTools) ctx.tools.register(def)
@@ -323,6 +326,7 @@ test('a member\'s approval in a group is a notice that names the group', async (
   const [approve] = ctx.listeners.get('approval/request')
   const controller = new AbortController()
   const answer = approve({ agent: { id: sessionId }, toolName: 'bash', reason: 'run tests', signal: controller.signal }, () => 'allowed-once')
+  await rt.save()
   const { notices } = (await call('notices', { boot, since: seq })).value
   assert.deepEqual(notices.map(notice => [notice.kind, notice.botId, notice.roomId, notice.title, notice.text]), [['approval', writer.id, room.id, 'Launch', 'bash']])
   controller.abort()
@@ -487,7 +491,8 @@ test('room-chat reads the current part after a group chat moves to a fresh part,
   const next = reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal })))
   assert.equal((await next()).event, 'hello')
   await emit('s-room-2', user(2, 'Another message in part 2', 40))
-  const event = await next()
+  let event
+  for (let i = 0; i < 12 && event?.event !== 'room'; i += 1) event = await next()
   assert.deepEqual(event, { event: 'room', data: { roomId: room.id } })
 })
 
@@ -860,7 +865,7 @@ test('chat with steps computes thinking time from the loaded page without re-rea
   assert.equal(pageCalls, 1)
 })
 
-test('desktop approval settlement emits a live feed event and clears pending approvals on unchanged state poll', async (t) => {
+test('desktop approval settlement emits a saved card close and clears pending approvals', async (t) => {
   const { call, ctx, rt, stop } = start()
   t.after(stop)
   const { writer, room } = await team(call)
@@ -880,10 +885,10 @@ test('desktop approval settlement emits a live feed event and clears pending app
   events.length = 0
   controller.abort()
   assert.equal(await answer, 'cancelled')
-  await waitFor(() => events.some(e => e.event === 'live'))
+  await waitFor(() => events.some(e => e.event === 'card.closed'))
 
   const nextState = (await call('state', { since: openState.revision, live: openState.liveKey })).value
-  assert.equal(nextState.unchanged, true)
+  assert.ok(nextState.revision > openState.revision)
   assert.notEqual(nextState.liveKey, openState.liveKey)
   assert.deepEqual(nextState.work.approvals, [])
 })

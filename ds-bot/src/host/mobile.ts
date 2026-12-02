@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
 import { extname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, SOURCE_KIND } from './constants.ts'
+import { HISTORY_TIMEOUT_MS, SOURCE_KIND } from './constants.ts'
 import { within } from './folders.ts'
 import { PREVIEW_EDGE, previewImage } from './preview.ts'
 import { relayRange } from '../shared/group-replies.ts'
@@ -12,8 +12,8 @@ import { hourKeys } from './usage.ts'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
 
-export const API_VERSION = 1
-export const API_MIN = 1
+export const API_VERSION = 2
+export const API_MIN = API_VERSION
 export const CAPABILITIES = [
   'state',
   'state-avatar-refs',
@@ -43,7 +43,7 @@ export const CAPABILITIES = [
   'file-download-chunks',
   'write-state',
 ]
-export const NOTICE_KINDS = ['message', 'group', 'done', 'question', 'view', 'approval']
+export const NOTICE_KINDS = ['message', 'group', 'done', 'question', 'view', 'approval', 'board', 'secret']
 
 const NOTICES_KEPT = 200
 const PREVIEWS_KEPT = 200
@@ -77,6 +77,7 @@ function reminderText(text) {
 function replyItem(reply, id, extra = {}) {
   const who = { ...(reply.botId ? { botId: reply.botId } : {}), ...(reply.name ? { name: reply.name } : {}), ...(reply.color ? { color: reply.color } : {}) }
   const time = Number.isFinite(reply.time) ? reply.time : null
+  if (Number.isInteger(reply.seq) && reply.kind === undefined) extra = { roomRoot: reply.seq, ...extra }
   if (reply.kind === 'user') return { id, kind: 'user', text: String(reply.text ?? ''), time, ...extra }
   if (reply.kind === undefined) return { id, kind: 'bot', ...who, text: String(reply.text ?? ''), time, ...(Number.isFinite(reply.duration) ? { duration: reply.duration } : {}), ...extra }
   if (!ROUND_EVENTS.has(reply.kind)) return undefined
@@ -88,7 +89,7 @@ function replyItem(reply, id, extra = {}) {
   }
 }
 
-export function roomItems(events, rowsOf: (range: any) => any[] = () => []) {
+export function roomItems(events, rowsOf: (range: any) => any[] = () => [], rootOf: (event: any, text: string) => number | undefined = () => undefined) {
   const items = []
   const relays = new Map()
   for (const event of events) {
@@ -99,15 +100,19 @@ export function roomItems(events, rowsOf: (range: any) => any[] = () => []) {
       if (source?.kind === 'user') {
         const imageBlocks = content.filter(block => block?.type === 'image' && block.attachment !== undefined)
         const imageRefs = imageBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, mime: mediaOf(block.attachment), name: block.attachment.name }))
-        items.push({ id: `${seq}`, kind: 'user', text: textOf(content), ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}), time: event.time ?? null })
+        const text = textOf(content)
+        const roomRoot = rootOf(event, text)
+        items.push({ id: `${seq}`, kind: 'user', text, ...(roomRoot === undefined ? {} : { roomRoot }), ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}), time: event.time ?? null })
       } else if (source?.kind === 'schedule') {
         items.push({ id: `${seq}`, kind: 'event', event: 'schedule', text: reminderText(textOf(content)), time: event.time ?? null })
       } else if (source?.kind === SOURCE_KIND && source.role === 'post') {
         if (source.logged !== undefined || source.failed !== undefined || source.resumed === true || source.stopped === true || source.done === true) continue
         const file = source.length === undefined ? undefined : content.find(block => block?.type === 'file')?.attachment
+        const text = textOf(content).replace(POST_HEADER, '')
+        const roomRoot = rootOf(event, text)
         items.push({
           id: `${seq}`, kind: 'bot', botId: source.senderSessionId ?? null, name: source.senderName ?? null,
-          text: textOf(content).replace(POST_HEADER, ''), time: event.time ?? null,
+          text, time: event.time ?? null, ...(roomRoot === undefined ? {} : { roomRoot }),
           ...(file ? { whole: { length: source.length, file } } : {}),
         })
       }
@@ -173,38 +178,6 @@ export function install(rt) {
     roomTimers.set(roomId, timer)
   }
 
-  rt.roomLineAdded = (room, line) => {
-    roomChanged(room.id)
-    if (line.botId === undefined || line.who === 'User') return
-    const base = { roomId: room.id, title: room.name }
-    if (line.kind === undefined) botNotice(line.botId, { kind: 'group', ...base, text: line.text })
-    else if (line.kind === 'done') botNotice(line.botId, { kind: 'done', ...base, text: '' })
-  }
-
-  rt.cardShown = (sessionId, kind, text) => {
-    const botId = rt.chatOwners.get(sessionId)
-    if (botId !== undefined) botNotice(botId, { kind, sessionId, text })
-  }
-  rt.approvalWaiting = (entry) => {
-    const room = rt.roomOf(entry.roomId)
-    botNotice(entry.botId, { kind: 'approval', sessionId: entry.sessionId, ...(room ? { roomId: room.id, title: room.name } : {}), text: entry.tool })
-  }
-
-  ctx.on('session/event', (session, event) => {
-    const id = session?.id
-    if (id === undefined) return
-    const room = rt.roomOf(id)
-    if (room !== undefined) {
-      if (event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'user/message') roomChanged(room.id)
-      return
-    }
-    if (event.type !== 'assistant/message') return
-    const botId = rt.chatOwners.get(id)
-    if (botId === undefined || (state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
-    const text = textOf(event.data?.message?.content)
-    if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
-  })
-
   let liveTimer
   const liveChanged = () => {
     if (liveTimer !== undefined) return
@@ -213,7 +186,7 @@ export function install(rt) {
       rt.publishFeed?.('live', {})
     }, LIVE_SIGNAL_MS)
   }
-  const offApproval = rt.onApproval?.(() => liveChanged())
+
   const offHolds = rt.browserChannel?.subscribeHolds?.(() => liveChanged())
 
   ctx.effect(() => () => {
@@ -221,15 +194,33 @@ export function install(rt) {
     roomTimers.clear()
     clearTimeout(liveTimer)
     liveTimer = undefined
-    offApproval?.()
+
     offHolds?.()
   }, 'ds-bot: mobile room signals')
 
+  ctx.effect(() => rt.feedTap((event, data) => {
+    if (event === 'card.open' && data.push?.includes('phone')) {
+      const { kind, key, id, sessionId, roomId, botId, card, threadId } = data
+      botNotice(botId, { kind, key, cardId: card.cardId ?? id, sessionId, roomId, rootSeq: threadId, title: rt.roomOf(roomId)?.name, text: card.question ?? card.title ?? card.tool ?? card.text })
+    }
+    if (event === 'reply' && data.push.includes('phone')) {
+      botNotice(data.botId, { kind: 'message', sessionId: data.sessionId, text: data.text })
+    }
+    if (event === 'turn.state' && data.roomId !== undefined) roomChanged(data.roomId)
+    if (event === 'room.line' || event === 'thread.line') {
+      roomChanged(data.roomId)
+      const { line, roomId, threadId } = data
+      if (line.botId === undefined || !data.push.includes('phone')) return
+      const title = rt.roomOf(roomId)?.name
+      if (line.kind === undefined) botNotice(line.botId, { kind: 'group', roomId, title, text: line.text, rootSeq: threadId })
+      else if (line.kind === 'done') botNotice(line.botId, { kind: 'done', roomId, title, text: '' })
+    }
+  }), 'ds-bot: mobile surface events')
   rt.apiVersion = API_VERSION
   rt.noticeCursor = () => ({ boot, seq })
 
   function hello(body) {
-    const offered = Array.isArray(body.api) ? body.api.filter(Number.isInteger) : [API_VERSION]
+    const offered = Array.isArray(body.api) ? body.api.filter(Number.isInteger) : []
     const common = offered.filter(version => version >= API_MIN && version <= API_VERSION)
     const rpc = rt.remoteRpc?.()
     return {
@@ -253,7 +244,8 @@ export function install(rt) {
     const since = fresh ? 0 : Number.isInteger(body.since) ? body.since : 0
     const oldest = kept[0]?.seq ?? seq + 1
     const gap = !fresh && since < oldest - 1
-    return { boot, seq, reset: fresh || gap, notices: kept.filter(notice => notice.seq > since) }
+    const open = new Set(rt.openCards().map(entry => entry.key))
+    return { boot, seq, reset: fresh || gap, notices: kept.filter(notice => notice.seq > since && (notice.key === undefined || open.has(notice.key))) }
   }
 
   rt.slimAvatars = value => (Array.isArray(value?.bots)
@@ -286,12 +278,21 @@ export function install(rt) {
       maxMessages: ROOM_PAGE,
     }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
     const events = page.records.map(record => record.event)
-    const { items, open } = roomItems(events, range => rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? [])
+    const roots = rt.roomRoots(room.id)
+    const rootOf = (event, text) => {
+      const source = event.data?.source
+      const byRequest = typeof source?.rpcId === 'string' ? roots.find(line => line.request === source.rpcId) : undefined
+      if (byRequest !== undefined) return byRequest.seq
+      const from = source?.kind === 'user' ? undefined : source?.senderSessionId
+      return roots.findLast(line => line.session === true && line.botId === from && line.text === text
+        && Math.abs(line.time - (event.time ?? 0)) < 10_000)?.seq
+    }
+    const { items, open } = roomItems(events, range => rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? [], rootOf)
     for (const item of items) {
       if (item.sessionId === undefined && (item.kind === 'bot' || item.kind === 'post')) item.sessionId = part.sessionId
     }
     if (body.steps === true) await rt.applySteps?.(items, events, part.sessionId, { atTip: !Number.isInteger(cursor?.beforeSeq) && index === parts.length - 1 })
-    const running = [...rt.roomProgress.entries()].filter(([, round]) => round.roomId === room.id)
+    const running = [...rt.roomProgress.entries()].filter(([, round]) => round.roomId === room.id && round.threadId === undefined)
     if (cursor === undefined) {
       for (const { callId, at } of open.reverse()) {
         const round = rt.roomProgress.get(callId)
