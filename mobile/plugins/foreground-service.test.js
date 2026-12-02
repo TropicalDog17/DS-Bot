@@ -19,7 +19,7 @@ test('prebuild registers the private dataSync service and adds the required Andr
   const app = AndroidConfig.Manifest.getMainApplicationOrThrow(configured)
   assert.deepEqual(app.service.map(service => service.$), [
     { 'android:name': '.UnrelatedService', 'android:exported': 'false' },
-    { 'android:name': '.PhoneLinkService', 'android:exported': 'false', 'android:foregroundServiceType': 'dataSync', 'android:stopWithTask': 'true' },
+    { 'android:name': '.PhoneLinkService', 'android:exported': 'false', 'android:foregroundServiceType': 'dataSync', 'android:stopWithTask': 'false' },
   ])
 })
 

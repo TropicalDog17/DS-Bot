@@ -132,7 +132,8 @@ database.
 - **D2, who gets the push.** Last used is tracked per Bot for own chats and card threads,
   and per room for group chats and their threads. With no prior surface use, pushes go
   to Phone. The setting offers Last used (default), Always phone, and Always Telegram.
-  Questions and approvals always reach the phone too. The chat that supplied the input
+  Questions and approvals always reach the phone too. Board asks always go to both the
+  phone and Telegram's home chat or project topic. The chat that supplied the input
   receives its reply. The setting chooses the push, and the router skips it when that
   would duplicate delivery to the same surface.
 - **D3, threads in Telegram.** A thread is a reply chain under its root message in the
@@ -152,7 +153,9 @@ One commit (or a few) per part. Each part deletes the old path it replaces.
    phone and IM actions, one policy by chat kind. Remove the per-surface steer flags.
 2. **Card lifecycle and its events** (N6, N7, N9). Every card kind and every close path
    goes through the lifecycle. Telegram stops diffing the store; the phone withdraws
-   notifications on `card.closed`; stale board-ask picks are refused.
+   notifications on `card.closed`, and a chat's message notifications once the user writes
+   in that chat on any surface; stale board-ask picks are refused. The phone's connection
+   service survives a swipe from recents, so withdrawal keeps working in the background.
 3. **Delivery router** (N8, N16). One place decides which surface pushes and where
    typing shows (the origin's chat or topic, the card's topic for card work). The phone
    stops pushing the narration before tool calls.

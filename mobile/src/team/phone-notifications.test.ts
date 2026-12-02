@@ -50,7 +50,7 @@ function mount(t: TestContext) {
   const dismissed: string[] = []
   const scheduled: string[] = []
   const scheduling = Promise.withResolvers<string>()
-  const presented: { request: ReturnType<typeof request> }[] = []
+  const presented: { request: { identifier?: string; content: { data: Record<string, unknown> } } }[] = []
   const pending: ReturnType<typeof request>[] = []
   let feed: FeedHandler | undefined
   const team: { openCardKeys?: string[] } = {}
@@ -103,4 +103,27 @@ test('the openCardKeys snapshot withdraws stale presented and scheduled cards fo
   await setImmediate()
   assert.deepEqual(device.cancelled, ['dsbot:host:q:closed', 'dsbot:host:b:closed'])
   assert.deepEqual(device.dismissed, device.cancelled)
+})
+
+test('writing in a chat anywhere withdraws that chat\'s message notifications and leaves cards and other chats', async (t) => {
+  const device = mount(t)
+  const shown = (identifier: string, data: Record<string, unknown>) => ({ request: { identifier, content: { data: { hostId: 'host', ...data } } } })
+  device.presented.push(
+    shown('m1', { target: { kind: 'bot', id: 'writer' } }),
+    shown('m2', { target: { kind: 'bot', id: 'scout' } }),
+    shown('dsbot:host:q:ask', { target: { kind: 'bot', id: 'writer' }, cardKey: 'q:ask' }),
+    shown('m3', { target: { kind: 'room', id: 'ops', rootSeq: 4 } }),
+    { request: { identifier: 'm4', content: { data: { hostId: 'other', target: { kind: 'bot', id: 'writer' } } } } },
+  )
+  usePhoneNotifications('host')
+  await setImmediate()
+  device.emit('message', { botId: 'writer', sessionId: 'writer', item: { kind: 'assistant' } })
+  device.emit('message', { botId: 'writer', sessionId: 'writer', item: { kind: 'user' } })
+  await setImmediate()
+  assert.deepEqual(device.dismissed, ['m1'])
+  device.emit('room.line', { roomId: 'ops', line: { who: 'Writer', botId: 'writer', text: 'done' } })
+  device.emit('thread.line', { roomId: 'ops', line: { who: 'User', text: 'thanks' } })
+  await setImmediate()
+  assert.deepEqual(device.dismissed, ['m1', 'm3'])
+  assert.deepEqual(device.cancelled, device.dismissed)
 })
