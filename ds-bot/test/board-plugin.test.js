@@ -702,6 +702,10 @@ test('a card handed to another Bot needs a brief, starts that Bot\'s card thread
   assert.deepEqual(h.cards()[0].notes.map(note => [note.by, note.text]), [['b', 'On it.'], ['user', 'mention the new board'], ['b', 'Added it.']])
 
   assert.match(await h.tool({ action: 'complete', id: card.id, result: 'Draft in docs/news.md' }, 'b'), /^Finished/)
+  assert.deepEqual(h.team.state.bots.b.openParts.map(part => [part.sessionId, part.card]), [[thread, card.id]])
+  await h.post('note', { id: card.id, text: 'clarify section 2' })
+  assert.deepEqual(h.team.sent.at(-1), [thread, `Note on card ${card.id} "Draft the newsletter": clarify section 2`])
+  await h.post('move', { id: card.id, status: 'done' })
   assert.deepEqual(h.team.state.bots.b.openParts, [])
   assert.deepEqual(h.team.state.bots.b.closedCards.map(closed => [closed.card, closed.sessionId]), [[card.id, thread]])
 })
@@ -771,6 +775,7 @@ test('adopting after a restart leaves a card the Bot completed in Review alone',
   const [finished, asked] = h.cards()
   await h.tool({ action: 'complete', id: finished.id, result: 'ok' }, 'b')
   await h.tool({ action: 'ask', id: asked.id, question: 'Where?', options: ['a', 'b'] }, 'b')
+  closeCardThread(h.team.state.bots.b, finished.id)
   closeCardThread(h.team.state.bots.b, asked.id)
   h.team.sent.length = 0
 
@@ -868,8 +873,8 @@ test('board outcomes carry their effects and clear the push stamp on close', () 
   assert.deepEqual(update, [{ kind: 'push', text: `Writer · ${card.id}: "Fix CI" is ready for review: Tests passed` }])
   assert.equal(card.pushedAt, 123)
   const { effects: complete } = board.bot(cards, 'complete', 'b', undefined, { id: card.id, result: 'Merged' })
-  assert.deepEqual(complete.map(effect => effect.kind), ['close', 'report', 'push'])
-  assert.equal(complete[1].payload.botId, 'a')
+  assert.deepEqual(complete.map(effect => effect.kind), ['report', 'push'])
+  assert.equal(complete[0].payload.botId, 'a')
   assert.equal(card.pushedAt, undefined)
 
   const { card: another, effects: add } = board.user.add(cards, { title: 'Book a room', assignee: 'b' })
@@ -1401,8 +1406,9 @@ test('a finished card moved back to In progress starts its Bot again in a new th
   await h.tool({ action: 'open', title: 'Fix CI', brief: 'Fix the flaky job.' })
   const [{ id }] = h.cards()
   await h.tool({ action: 'complete', id, result: 'Pinned the runner' })
-  assert.deepEqual(h.team.state.bots.b.openParts, [])
+  assert.deepEqual(h.team.state.bots.b.openParts.map(part => part.card), [id])
   await h.post('move', { id, status: 'done' })
+  assert.deepEqual(h.team.state.bots.b.openParts, [])
   const sent = h.team.sent.length
   await h.post('move', { id, status: 'active' })
   assert.deepEqual(h.team.state.bots.b.openParts.map(part => part.card), [id])
@@ -1420,7 +1426,7 @@ test('the user moving a Review card back to In progress starts its Bot again, no
   await h.tool({ action: 'open', title: 'Fix CI', brief: 'Fix the flaky job.' })
   const [{ id }] = h.cards()
   await h.tool({ action: 'complete', id, result: 'Pinned the runner' })
-  assert.deepEqual(h.team.state.bots.b.openParts, [])
+  assert.deepEqual(h.team.state.bots.b.openParts.map(part => part.card), [id])
 
   await h.post('move', { id, status: 'active' })
   assert.deepEqual(h.team.state.bots.b.openParts.map(part => part.card), [id])
