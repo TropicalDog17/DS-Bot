@@ -511,6 +511,7 @@ export function install(rt) {
   }
   const dropGroupSession = (room, botId) => {
     if (room.memberDirs !== undefined) delete room.memberDirs[botId]
+    rt.closeCardsAskedBy(sessionOfRoom(room), botId, 'removed')
     dropThreadSessionsOf(room, botId)
     const sessionId = room.sessions?.[botId]
     if (sessionId === undefined) return

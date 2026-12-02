@@ -43,7 +43,7 @@ export function useOptionKeys(count, onPick, ownRef) {
   return count > 0 && listening <= 1
 }
 
-function QuestionView({ question, onAnswer, onDismiss, onInteract, busy = false, ownAnswer = false, raised = false, enterToSend = true }) {
+function QuestionView({ question, asker = undefined, onAnswer, onDismiss, onInteract, busy = false, ownAnswer = false, raised = false, enterToSend = true }) {
   const [own, setOwn] = useState('')
   const [picked, setPicked] = useState([])
   const ownRef = useRef(null)
@@ -112,6 +112,7 @@ function QuestionView({ question, onAnswer, onDismiss, onInteract, busy = false,
     onFocusCapture: onInteract, onPointerDownCapture: onInteract,
     onSubmit: (event) => { event.preventDefault(); submit() },
   },
+    asker ? h('div', { className: 'bt-q-asker' }, asker) : null,
     h('div', { className: 'bt-q-head' },
       h('div', { className: 'bt-q-text' },
         h('p', { className: 'bt-q-title', id: titleId }, question.header ? `${question.header} · ` : '', question.question),
@@ -128,7 +129,7 @@ function QuestionView({ question, onAnswer, onDismiss, onInteract, busy = false,
 const partsOf = card => (Array.isArray(card?.questions) && card.questions.length > 1 ? card.questions : undefined)
 const titleOf = question => [question?.header, question?.question].filter(part => typeof part === 'string' && part.trim() !== '').join(' · ')
 
-function QuestionsView({ question: card, onAnswer, onDismiss, onInteract, busy = false, ownAnswer = false, raised = false }) {
+function QuestionsView({ question: card, asker = undefined, onAnswer, onDismiss, onInteract, busy = false, ownAnswer = false, raised = false }) {
   const parts = partsOf(card)
   const [picked, setPicked] = useState({})
   const [own, setOwn] = useState({})
@@ -160,6 +161,7 @@ function QuestionsView({ question: card, onAnswer, onDismiss, onInteract, busy =
     onFocusCapture: onInteract, onPointerDownCapture: onInteract,
     onSubmit: (event) => { event.preventDefault(); submit() },
   },
+  asker ? h('div', { className: 'bt-q-asker' }, asker) : null,
   parts.map((question, at) => {
     const titleId = `${baseId}-${at}`
     const mine = picked[question.id] ?? []
@@ -379,7 +381,7 @@ export function QuestionCard({ matched }) {
   return h(QuestionView, { key: index, question, onAnswer, onDismiss: () => pending.dismiss(), ownAnswer: true, raised: true })
 }
 
-export function PendingQuestion({ sessionId, question, actions, inline, enterToSend = true, bare = false }) {
+export function PendingQuestion({ sessionId, question, actions, inline, enterToSend = true, bare = false, asker = undefined }) {
   const [answered, setAnswered] = useState(null)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
@@ -411,7 +413,7 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
   }
   const onDismiss = () => run(() => actions.dismissQuestion(sessionId, question.id))
   return h('div', { ref: boxRef, className: bare ? 'bt-q-hold' : (inline ? 'bt-q-inline' : 'bt-q-dock') },
-    h(viewFor(question), { key: question.id, question, onAnswer, onDismiss, onInteract: hold, busy, ownAnswer: question.allowCustom === true, raised: !inline, enterToSend }))
+    h(viewFor(question), { key: question.id, question, asker, onAnswer, onDismiss, onInteract: hold, busy, ownAnswer: question.allowCustom === true, raised: !inline, enterToSend }))
 }
 
 export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCards }) {
@@ -441,10 +443,16 @@ export function QuestionDock({ sessionId, useRoster, useCards, useHeldCards, act
   const roomQuestions = useRoster(value => {
     const room = value.roomsById?.[sessionId]
     if (room === undefined) return ''
-    return JSON.stringify(Object.values<{ roomId?: string; threadId?: number }>(value.questions ?? {})
-      .filter(card => card.roomId === room.id && card.threadId === undefined))
+    const list = Object.values<{ roomId?: string; threadId?: number }>(value.questions ?? {})
+      .filter(card => card.roomId === room.id && card.threadId === undefined)
+    return list.length > 0 ? JSON.stringify(list) : ''
   })
   const enterToSend = useRoster(value => sendsOnEnter(value.prefs))
+  const bots = useRoster(value => value.bots)
+  const askerOf = card => {
+    const id = card?.askedBy ?? (card?.roomId === undefined ? undefined : card?.botId)
+    return id === undefined ? undefined : bots?.find(bot => bot.id === id)?.name
+  }
   const drawn = useCards?.(state => state[sessionId]?.[question?.callId] > 0) === true
   const held = useHeldCards?.(state => state[sessionId]?.[heldCardKey('question', question?.id)] > 0) === true
   const inPart = (question?.callSessionId ?? sessionId) === sessionId
@@ -467,15 +475,15 @@ export function QuestionDock({ sessionId, useRoster, useCards, useHeldCards, act
     if (exiting) setExiting(null)
     return undefined
   }, [sessionId, question?.id, visible])
-  if (roomQuestions !== '') return JSON.parse(roomQuestions).map(card => h(PendingQuestion, { key: card.id, sessionId: card.sessionId, question: card, actions, inline: false, enterToSend }))
+  if (roomQuestions !== '') return JSON.parse(roomQuestions).map(card => h(PendingQuestion, { key: card.id, sessionId: card.sessionId ?? sessionId, question: card, actions, inline: false, enterToSend, asker: askerOf(card) }))
   if (!visible) {
     if (question === undefined && exiting) {
       return h('div', { className: 'bt-q-dock', 'data-leaving': '' },
-        h(viewFor(exiting), { key: exiting.id, question: exiting, busy: true, ownAnswer: exiting.allowCustom === true, raised: true, enterToSend }))
+        h(viewFor(exiting), { key: exiting.id, question: exiting, asker: askerOf(exiting), busy: true, ownAnswer: exiting.allowCustom === true, raised: true, enterToSend }))
     }
     return null
   }
-  return h(PendingQuestion, { key: JSON.stringify([sessionId, question.id]), sessionId, question, actions, inline: false, enterToSend })
+  return h(PendingQuestion, { key: JSON.stringify([sessionId, question.id]), sessionId, question, actions, inline: false, enterToSend, asker: askerOf(question) })
 }
 
 export function AnsweredCell({ node }) {

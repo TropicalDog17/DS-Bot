@@ -28,7 +28,7 @@ export function cardText(args: any): string {
   return lines.includes('') ? '' : lines.join('\n')
 }
 
-export function questionReply(card: any, answer: any) {
+function pickedAnswers(card: any, answer: any) {
   const asked = questionsOf(card)
   if (asked.length === 0) return undefined
   const given = Array.isArray(answer?.answers) ? answer.answers : [{ ...answer, id: asked[0].id }]
@@ -42,6 +42,13 @@ export function questionReply(card: any, answer: any) {
     return { id: question.id, selected, ...(custom !== '' ? { custom } : {}) }
   })
   if (answers.every((item: any) => item.skipped === true)) return undefined
+  return { asked, answers }
+}
+
+export function questionReply(card: any, answer: any) {
+  const picked = pickedAnswers(card, answer)
+  if (picked === undefined) return undefined
+  const { asked, answers } = picked
   const callId = card.callId ?? card.id
   const questions = asked.map((question: any) => ({
     id: question.id,
@@ -55,6 +62,18 @@ export function questionReply(card: any, answer: any) {
     text: JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user', callId, questions, answers }),
     source: { kind: REPLY_KIND, callId, outcome: 'answered' },
   }
+}
+
+export function groupAnswerText(card: any, answer: any, botName: string) {
+  const picked = pickedAnswers(card, answer)
+  if (picked === undefined) return undefined
+  const lines = picked.asked.map((question: any, at: number) => {
+    const given = picked.answers[at]
+    const said = given.skipped === true ? 'skipped' : [...given.selected, ...(given.custom === undefined ? [] : [given.custom])].join(', ')
+    const label = question.header ?? question.question
+    return `${label}${/[?？:：]$/.test(label) ? ' ' : ': '}${said}`
+  })
+  return [`@${botName}`, ...lines].join('\n')
 }
 
 export function handoffReply(hold: any, outcome: string) {

@@ -1724,6 +1724,7 @@ export function install(rt) {
     if ((first && info?.role === 'room') || callsIn(room, member, text) || Date.now() - entry.last >= ROOM_STEP_GAP_MS) return flushSteps(sessionId)
     entry.timer ??= setTimeout(() => void flushSteps(sessionId)?.catch(error => rt.warn('ds-bot: step lines from %s not posted: %s', member.name, error)), entry.last + ROOM_STEP_GAP_MS - Date.now())
   }
+  rt.flushRoomSteps = (sessionId) => (held.has(sessionId) ? flushSteps(sessionId) : undefined)
   rt.takeRoomSteps = (sessionId) => {
     const entry = held.get(sessionId)
     if (entry === undefined) return ''

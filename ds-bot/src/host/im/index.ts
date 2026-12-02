@@ -1038,7 +1038,7 @@ export function install(rt) {
       return
     }
     const targets = thread === undefined
-      ? await cardTargets(conn, place, { allowFallback: kind === 'approval' || rt.chatOwners.has(sessionId) })
+      ? await cardTargets(conn, place, { allowFallback: card.askedBy === undefined && (kind === 'approval' || rt.chatOwners.has(sessionId)) })
       : thread.conn.id === conn.id ? [thread] : []
     if (targets.length === 0) return
     if (kind === 'question') await sendCard(conn, key, targets, cardText.question(bot.name, card), supportsButtons ? cardButtons.question(card) : undefined)

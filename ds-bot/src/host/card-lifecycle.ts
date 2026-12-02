@@ -1,5 +1,6 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { validateViewAnswer } from 'deep-view/core'
+import { groupAnswerText } from './part-view.ts'
 import { questionReply, viewReply } from './parts.ts'
 
 const collection = { question: 'questions', view: 'views' } as const
@@ -21,8 +22,8 @@ export function install(rt) {
   const rows = kind => state[collection[kind]]
   const describe = (kind: Kind, sessionId, card) => ({
     key: cardKey(kind, card.id), kind, id: card.id, sessionId, card,
-    botId: card.botId ?? rt.chatOwners.get(sessionId) ?? rt.groupOwners.get(sessionId)?.botId ?? rt.pastOwners.get(sessionId)?.botId,
-    roomId: card.roomId ?? rt.groupOwners.get(sessionId)?.roomId,
+    botId: card.botId ?? card.askedBy ?? rt.chatOwners.get(sessionId) ?? rt.groupOwners.get(sessionId)?.botId ?? rt.pastOwners.get(sessionId)?.botId,
+    roomId: card.roomId ?? rt.roomOf?.(sessionId)?.id ?? rt.groupOwners.get(sessionId)?.roomId,
     threadId: rt.groupOwners.get(sessionId)?.threadId,
   })
   const emit = (event, entry) => rt.afterSaveEvent(event, entry)
@@ -45,9 +46,9 @@ export function install(rt) {
     const answering = card.answering?.message?.id
     if (accepted !== undefined ? answering !== accepted.message.id : answering !== undefined && outcome !== 'removed') return false
     delete rows(kind)[sessionId]
-    if (outcome !== 'answered' && typeof card.callId === 'string') {
+    if (typeof card.callId === 'string' && (outcome !== 'answered' || card.askedBy !== undefined)) {
       const target = card.callSessionId ?? sessionId
-      state.closedCards[target] = { ...rt.own(state.closedCards, target), [card.callId]: outcome }
+      state.closedCards[target] = { ...rt.own(state.closedCards, target), [card.callId]: outcome === 'answered' ? 'replied' : outcome }
     }
     emit('card.closed', { ...describe(kind, sessionId, card), outcome, picked })
     return true
@@ -57,8 +58,16 @@ export function install(rt) {
     const view = close('view', sessionId, outcome)
     return question || view
   }
+  const closeAskedBy = (sessionId, botId, outcome: Outcome) => {
+    const card = rt.own(rows('question'), sessionId)
+    return card?.askedBy === botId ? close('question', sessionId, outcome) : false
+  }
   const closeRoom = (roomId, threadId, outcome: Outcome) => {
     let changed = false
+    if (threadId === undefined) {
+      const room = rt.roomOf?.(roomId)
+      if (room !== undefined) changed = closeSession(rt.sessionOfRoom(room), outcome) || changed
+    }
     for (const [sessionId, owner] of rt.groupOwners) {
       if (owner.roomId === roomId && owner.threadId === threadId) changed = closeSession(sessionId, outcome) || changed
     }
@@ -74,8 +83,14 @@ export function install(rt) {
       emit('card.moved', { ...describe(kind, to, card), from })
     }
   }
+  const currentPart = from => {
+    const own = rt.dispatch.resolveOwnThread(from)
+    if (own !== undefined) return own
+    const room = rt.roomOf?.(from) ?? rt.roomOf?.(rt.pastOwners?.get(from)?.roomId)
+    return room !== undefined ? rt.sessionOfRoom(room) : from
+  }
   const read = (kind: SavedKind, sessionRef, id?) => {
-    const current = rt.dispatch.resolveOwnThread(sessionRef) ?? sessionRef
+    const current = currentPart(sessionRef)
     const sessionId = rt.own(rows(kind), sessionRef)?.id === id ? sessionRef : current
     const card = rt.own(rows(kind), sessionId)
     if (card === undefined || (id !== undefined && card.id !== id) || card.answering !== undefined) throw stale()
@@ -91,7 +106,13 @@ export function install(rt) {
     return false
   }
 
-  const currentPart = from => rt.dispatch.resolveOwnThread(from) ?? from
+  async function seenGroup(sessionId, requestId) {
+    for await (const event of rt.eventsBackwards(sessionId, AbortSignal.timeout(5000), Infinity)) {
+      if (event.type === 'user/message' && typeof event.data?.source?.rpcId === 'string' && event.data.source.rpcId.endsWith(requestId)) return true
+    }
+    return false
+  }
+
   const heldPart = (kind: SavedKind, from, card) => {
     const current = currentPart(from)
     return rt.own(rows(kind), current)?.id === card.id ? current : from
@@ -134,10 +155,32 @@ export function install(rt) {
     const current = delivering.get(message.id)
     if (current !== undefined) return current
     let session
+    let sent = false
     let flushed = false
     let closed = false
     const stillAccepted = () => rt.own(rows(kind), heldPart(kind, from, card))?.answering?.message?.id === acceptedId
     const attempt = async () => {
+      if (accepted.group === true) {
+        if (!sent) {
+          if (!stillAccepted()) return
+          const sessionId = currentPart(from)
+          const delivered = recovering && await seenGroup(sessionId, accepted.requestId ?? message.id)
+          if (!stillAccepted()) return
+          if (!delivered) {
+            const text = message.content[0]?.text ?? ''
+            await rt.dispatch.sendMessage({
+              sessionId,
+              content: [{ type: 'text', text }],
+              requestId: accepted.requestId ?? message.id,
+              origin: accepted.origin,
+            })
+          }
+          sent = true
+          closed = close(kind, heldPart(kind, from, card), 'answered', picked, accepted)
+        }
+        if (closed) await rt.save({ required: true })
+        return
+      }
       if (session === undefined) {
         if (!stillAccepted()) return
         const sessionId = currentPart(from)
@@ -156,7 +199,7 @@ export function install(rt) {
       if (closed) await rt.save({ required: true })
     }
     const run = attempt().catch(async error => {
-      if (session !== undefined) {
+      if (session !== undefined || sent) {
         retry(attempt)
         return
       }
@@ -190,13 +233,16 @@ export function install(rt) {
       const checked = validateViewAnswer(card.view, answer.action, answer.values)
       if (checked.error !== undefined) throw invalid(checked.error)
     }
-    const reply = kind === 'question' ? questionReply(card, answer) : viewReply(card, answer.action, answer.values)
-    if (reply === undefined) throw invalid('Nothing to send')
+    const group = kind === 'question' && card.askedBy !== undefined && rt.roomOf?.(sessionId) !== undefined
+    const reply = group
+      ? { text: groupAnswerText(card, answer, rt.botOf?.(card.askedBy)?.name ?? 'Bot'), source: {} }
+      : kind === 'question' ? questionReply(card, answer) : viewReply(card, answer.action, answer.values)
+    if (reply === undefined || reply.text === undefined) throw invalid('Nothing to send')
     const message = createUserMessage({ content: [{ type: 'text', text: reply.text }], source: {
       ...reply.source, cardAnswerId: cardKey(kind, card.id), ...(origin === undefined ? {} : { surfaceOrigin: origin }), ...(requestId === undefined ? {} : { rpcId: requestId }),
     } })
     const picked = kind === 'question' ? (answer?.selected?.join(', ') || answer?.custom || reply.text) : answer.action
-    const accepted = { message, picked, origin }
+    const accepted = { message, picked, origin, ...(group ? { group: true, ...(requestId === undefined ? {} : { requestId }) } : {}) }
     card.answering = accepted
     try { await rt.save({ required: true }) } catch (error) {
       await reopen(kind, sessionId, card, accepted)
@@ -225,7 +271,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    openCard: open, closeCardsForSession: closeSession, closeCardsForRoom: closeRoom, moveCards: move, openCards,
+    openCard: open, closeCardsForSession: closeSession, closeCardsAskedBy: closeAskedBy, closeCardsForRoom: closeRoom, moveCards: move, openCards,
     answerCard, dismissCard, recoverCardAnswers: recover,
     questionCard: id => openCards().find(entry => entry.kind === 'question' && entry.id === id),
     historicalCards: () => state.closedCards,

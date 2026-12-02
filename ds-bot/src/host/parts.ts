@@ -400,6 +400,7 @@ export function install(rt) {
     if (bot === undefined) {
       ;(room.parts ??= []).push(segment)
       room.sessionId = freshId
+      rt.moveCards(agent.id, freshId)
       if (job.resumeOrigin !== undefined) rt.replyOrigin?.peek(freshId, job.resumeOrigin)
     } else if (room !== undefined) {
       room.segments ??= {}
