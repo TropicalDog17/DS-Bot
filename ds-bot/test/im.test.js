@@ -2225,6 +2225,26 @@ test('board ask push sends inline buttons and pressing one records the choice on
   assert.match(s.fake.sent[beforeStale].text, /already answered/)
 })
 
+test('a board ask reaches the home chat after the user last wrote on the web', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  delete s.rt.state.prefs.pushSurface
+  s.rt.state.surfaceUse = { b: 'web' }
+  await s.rt.save()
+  await s.flush()
+  s.fake.sent.length = 0
+
+  const ask = { id: 'n_2', title: 'Deploy', text: 'Ship now?', cardId: 'c_2', botId: 'b', options: ['Yes', 'No'] }
+  s.rt.cardEvent('card.open', 'board', undefined, ask)
+  await s.rt.save()
+  const askMsg = await waitForSend(s, entry => entry.text?.includes('Ship now?'))
+  assert.equal(askMsg.chat.key, 'dm-u1')
+})
+
 test('learning skill and AGENTS.md proposals forward to IM with Approve/Decline buttons and reply-to revise', async (t) => {
   const s = await start()
   t.after(s.stop)

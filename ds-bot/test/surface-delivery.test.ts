@@ -20,6 +20,14 @@ test('D2 sends questions and approvals to the phone in addition to Telegram', ()
   }
 })
 
+test('a board ask always reaches Telegram and the phone, whatever surface was used last', () => {
+  for (const preference of [undefined, 'last', 'phone', 'telegram']) {
+    for (const last of [undefined, 'web', 'phone', 'im'] as const) {
+      assert.deepEqual(pushSurfaces('board', preference, last), ['im', 'phone'])
+    }
+  }
+})
+
 test('admitted requests identify the originating surface', () => {
   assert.equal(surfaceOf('im:telegram:1'), 'im')
   assert.equal(surfaceOf('phone:1'), 'phone')
