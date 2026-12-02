@@ -197,7 +197,8 @@ function QuestionsView({ question: card, asker = undefined, onAnswer, onDismiss,
 
 const viewFor = card => (partsOf(card) === undefined ? QuestionView : QuestionsView)
 
-export const closedLabel = closed => t(closed === 'replied' ? 'Answered by message' : 'Dismissed')
+const CLOSED_LABELS = { answered: 'Answered', replied: 'Answered by message' }
+export const closedLabel = closed => t(CLOSED_LABELS[closed] ?? 'Dismissed')
 
 const JUST_ANSWERED_TTL = 2000
 const justAnswered = new Map()

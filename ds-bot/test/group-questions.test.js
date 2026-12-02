@@ -133,7 +133,7 @@ test('the answer goes into the group as the user\'s message to the asking Bot, o
   assert.equal(prompts[0].sessionId, 'r1')
   assert.deepEqual(prompts[0].content, [{ type: 'text', text: '@Writer\nPR #1207: Merge\nFix (b): after lunch' }])
   assert.equal(followups.length, 0, 'nothing goes to the member\'s Session directly')
-  assert.deepEqual(rt.state.closedCards['writer-ops'], { 'call-1': 'replied' })
+  assert.deepEqual(rt.state.closedCards['writer-ops'], { 'call-1': 'answered' })
 })
 
 test('a single question without a header reads as the question and the pick, and a skipped question says so', async (t) => {

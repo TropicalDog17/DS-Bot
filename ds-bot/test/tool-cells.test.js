@@ -853,7 +853,7 @@ test('a question or view card closed without an answer on it stays at its call, 
   const asked = { question: 'Which draft?', detail: 'Pick one', options: [{ label: 'Short', description: 'One page' }, 'Long'] }
   const bareAsked = { question: 'Ready?', options: [] }
   const pick = { title: 'Pick a lane', view: { type: 'options', id: 'lane', options: [{ label: 'Ship now' }, { label: 'One more pass' }] } }
-  const roster = team({ questions: {}, views: {}, closedCards: { [chief.id]: { 'q-dismissed': 'dismissed', 'q-bare': 'dismissed', 'q-replied': 'replied', 'v-dismissed': 'dismissed' } } })
+  const roster = team({ questions: {}, views: {}, closedCards: { [chief.id]: { 'q-dismissed': 'dismissed', 'q-bare': 'dismissed', 'q-replied': 'replied', 'q-on-card': 'answered', 'v-dismissed': 'dismissed' } } })
   const dismissed = show(call('ask_user', 'q-dismissed', { args: asked }), { roster })
   assert.equal(find(dismissed, node => node.props?.className === 'bt-q-gone'), undefined)
   assert.equal(text(find(dismissed, node => node.props?.className === 'bt-q-badge')), 'Dismissed')
@@ -869,6 +869,8 @@ test('a question or view card closed without an answer on it stays at its call, 
   assert.deepEqual(findAll(many, node => node.props?.className === 'bt-q-badge').map(text), ['Answered by message', 'Answered by message'])
   const replied = show(call('ask_user', 'q-replied', { args: asked }), { roster })
   assert.equal(text(find(replied, node => node.props?.className === 'bt-q-badge')), 'Answered by message')
+  const onCard = show(call('ask_user', 'q-on-card', { args: asked }), { roster })
+  assert.equal(text(find(onCard, node => node.props?.className === 'bt-q-badge')), 'Answered')
   const answered = show(call('ask_user', 'q-answered', { args: asked }), { roster })
   assert.ok(find(answered, node => node.props?.className === 'bt-q-gone') !== undefined)
   const view = show(call('show_view', 'v-dismissed', { args: pick }), { roster })
