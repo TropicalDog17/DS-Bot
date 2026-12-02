@@ -58,7 +58,7 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
   function space(botId) {
     let ns = spaces.get(botId)
     if (ns !== undefined) return ns
-    ns = openNamespace(join(config.root, botId), { warn })
+    ns = openNamespace(join(config.root, botId), { warn, readOnly: 'fallback' })
     const index = new Map()
     for (const event of ns.events) {
       const { session_id: sid, seq } = event.metadata
@@ -75,7 +75,9 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
   }
 
   function write(owner, sessionId, event) {
+    if (owner.cardId !== undefined) return
     const ns = space(owner.botId)
+    if (ns.readOnly) return
     const index = seqMax.get(owner.botId)
     let added = false
     recordsOf(event).forEach((record, n) => {
@@ -120,7 +122,7 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
 
   function kick(botId) {
     const summarize = summarizerFor(botId)
-    if (summarize === undefined || stop.signal.aborted) return
+    if (summarize === undefined || stop.signal.aborted || space(botId).readOnly) return
     const running = jobs.get(botId)
     if (running !== undefined) { running.again = true; return }
     const job: any = { again: false }
@@ -150,10 +152,11 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
 
   function replaceHistory(agent) {
     const owner = ownerOf(agent.id)
-    if (owner === undefined || owner === null) return undefined
+    if (owner === undefined || owner === null || owner.cardId !== undefined) return undefined
     flush(agent.id, owner)
     const session = agent.session
     const ns = space(owner.botId)
+    if (ns.readOnly) return undefined
     const index = seqMax.get(owner.botId)
     const nodes = session.surface.nodes
     const events = nodes.map(seq => session.eventAt(seq))

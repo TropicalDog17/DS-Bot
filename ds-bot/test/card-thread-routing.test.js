@@ -345,6 +345,22 @@ test('resume in a group prefers the current card thread for interrupted turns an
   assert.match(h.deliveries[1].text, /background job/)
 })
 
+test('resume does not fall back to main chat for a closed or closing card thread, and reconciles closing threads', { timeout: 3000 }, async (t) => {
+  let reconciled = 0
+  const h = resumeFixture(t, {
+    turns: { 'thread-closed': { botId: 'writer', cardId: 'c_done', since: 1 } },
+    jobs: { j1: { botId: 'writer', cardId: 'c_done', sessionId: 'thread-closed', kind: 'bash', label: 'build', since: 2 } },
+  }, {
+    bots: { writer: { id: 'writer', name: 'Writer', openParts: [{ sessionId: 'thread-closed', card: 'c_done', closing: true }] } },
+    logs: { 'thread-closed': [{ type: 'job/settled', data: { jobId: 'j1', cause: 'teardown' } }] },
+    extras: { cardTurnEnded: () => { reconciled += 1 } },
+  })
+  await h.restart()
+  assert.deepEqual(h.deliveries, [], 'closed/closing card thread must not resume into main chat')
+  assert.deepEqual(h.posts, [])
+  assert.equal(reconciled, 1, 'startup reconciles closing card threads')
+})
+
 test('a private group message stays in its group on resume', { timeout: 3000 }, async (t) => {
   const group = room()
   delete group.sessions.writer

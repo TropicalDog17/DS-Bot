@@ -103,9 +103,19 @@ test('the guard refuses work tools to the Main Bot only, and reading stays', asy
   assert.match(guard('bash', 'chief'), /The Main Bot does not do the work itself/)
   assert.match(guard('apply_patch', 'room-chief'), /Open a card on the board/)
   assert.match(guard('browser_click', 'chief'), /does not do the work itself/)
+  assert.match(guard('wait_pane', 'chief'), /does not do the work itself/)
+  assert.match(guard('computer_click', 'chief'), /does not do the work itself/)
   assert.equal(guard('read', 'chief'), undefined)
   assert.equal(guard('web_search', 'chief'), undefined)
   assert.equal(guard('bash', 'writer'), undefined)
+})
+
+test('the Main Bot tool guard still applies when the Main Bot runs on a local agent model', async (t) => {
+  const { rt, guard, stop } = await setup()
+  t.after(stop)
+  rt.isLocalAgentRef = () => true
+  assert.match(guard('bash', 'chief'), /does not do the work itself/)
+  assert.match(guard('wait_pane', 'chief'), /does not do the work itself/)
 })
 
 test('handing the Main Bot role over lifts the mask on the old one and puts it on the new one', async (t) => {

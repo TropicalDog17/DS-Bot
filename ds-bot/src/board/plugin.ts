@@ -436,8 +436,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       if (owner === undefined) return
       const outputText = textOf(message.content)
       const closed = closedPanes(command)
-      if (closed.length > 0) {
-        if (EXIT_NONZERO.test(outputText.trim())) return
+      if (closed.length > 0 && !EXIT_NONZERO.test(outputText.trim())) {
         const panes = new Set(closed)
         await change(draft => {
           if (disposed || !dropWaits(draft, wait => wait.botId === owner.botId && panes.has(wait.pane))) {
@@ -445,7 +444,6 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
           }
           return {}
         })
-        return
       }
       const created = createdPane(command, outputText)
       if (created === undefined) return

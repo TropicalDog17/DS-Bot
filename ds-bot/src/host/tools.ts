@@ -35,8 +35,8 @@ const GOAL_REFUSAL = 'Bot chats do not run /goal. Track the work as a card on th
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
 const SCHEDULE_TARGET_REFUSAL = 'A Bot’s scheduled tasks run in its own chat. Use target "this_session".'
 const DELEGATION_REFUSAL = 'Bots do not start subagents, teammates or workflows. Do the work yourself, or hand it to another Bot with message_bot.'
-const MAIN_DENIED_TOOLS = ['bash', 'pwsh', 'write', 'edit', 'apply_patch', 'str_replace_editor', 'terminal_open', 'terminal_send', 'terminal_signal', 'terminal_close', 'job_kill', 'load_workspace_dependencies', 'create_worktree']
-export const mainDenied = name => MAIN_DENIED_TOOLS.includes(name) || name.startsWith('browser_')
+const MAIN_DENIED_TOOLS = ['bash', 'pwsh', 'write', 'edit', 'apply_patch', 'str_replace_editor', 'terminal_open', 'terminal_send', 'terminal_signal', 'terminal_close', 'job_kill', 'load_workspace_dependencies', 'create_worktree', 'wait_pane']
+export const mainDenied = name => MAIN_DENIED_TOOLS.includes(name) || name.startsWith('browser_') || name.startsWith('computer_')
 const MAIN_REFUSAL = 'The Main Bot does not do the work itself. Open a card on the board for the Bot whose role fits and hand it on, or ask that Bot with message_bot.'
 const MODE_PARAM = {
   type: 'string',
@@ -951,7 +951,7 @@ export function install(rt) {
     if (typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.schemas !== 'function') return
     const id = agent.session?.id
     const self = rt.botOf(rt.selfOf(id))
-    const routing = rt.isBotSession(id) && self !== undefined && rt.isMain(self.id) && rt.isLocalAgentRef?.(self.model ?? self.appliedModel) !== true
+    const routing = rt.isBotSession(id) && self !== undefined && rt.isMain(self.id)
     if (!routing && (held.mainDenied?.size ?? 0) === 0) return
     if (held.mainRouting === routing && held.mainServed === servedVersion) return
     held.mainRouting = routing
@@ -1047,7 +1047,7 @@ export function install(rt) {
     if (SCHEDULE_TARGET_TOOLS.includes(exec.name) && target !== undefined && target !== 'this_session') return SCHEDULE_TARGET_REFUSAL
     if (mainDenied(exec.name)) {
       const self = rt.botOf(rt.selfOf(exec.agent?.id))
-      if (self !== undefined && rt.isMain(self.id) && rt.isLocalAgentRef?.(self.model ?? self.appliedModel) !== true) return MAIN_REFUSAL
+      if (self !== undefined && rt.isMain(self.id)) return MAIN_REFUSAL
     }
     return DELEGATION_TOOLS.includes(exec.name) ? DELEGATION_REFUSAL : undefined
   })

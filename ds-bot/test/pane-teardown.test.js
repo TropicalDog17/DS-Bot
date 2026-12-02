@@ -128,3 +128,27 @@ test('releasing a pane removes only the owner’s wait', async (t) => {
   assert.equal(store.read().owned[pane].released, true)
   assert.deepEqual(Object.values(store.read().waits).map(wait => wait.botId), ['coder'])
 })
+
+test('a card in Review without completedBy (e.g. board ask) keeps its pane until completed', async (t) => {
+  const store = board(t)
+  await store.change(data => {
+    data.cards = { c_ask: { id: 'c_ask', status: 'review', assignee: owner } }
+    data.owned = { [pane]: { pane, terminal, botId: owner, cardId: 'c_ask', sessionId: 'chat', at: 100 } }
+  })
+  let closed = 0
+  const teardown = createPaneTeardown({
+    store, roster, every, now: () => 300,
+    herdr: {
+      processes: async () => ({ foreground: [{ name: 'zsh', argv: ['-zsh'] }] }),
+      info: async () => ({ status: 'idle', agent: 'codex', terminal, focused: false }),
+      read: async () => ({ text: 'Waiting on user.' }),
+      close: async () => { closed += 1; return { ok: true } },
+    },
+  })
+  t.after(teardown.dispose)
+  assert.deepEqual(await teardown.poll(), [])
+  assert.equal(closed, 0)
+  await store.change(data => { data.cards.c_ask.completedBy = owner })
+  assert.deepEqual(await teardown.poll(), [pane])
+  assert.equal(closed, 1)
+})

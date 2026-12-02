@@ -247,6 +247,7 @@ export function install(rt) {
     const threadId = record.threadId ?? record.trigger?.threadId ?? rt.groupOwners.get(sessionId)?.threadId
     const room = roomId === undefined ? undefined : rt.roomOf(roomId)
     const target = reach(bot, { cardId, roomId, room })
+    if (cardId !== undefined && target.where !== 'card') return
     if (roomId !== undefined && (target.where === 'group' || cardId === undefined)) {
       if (room === undefined || !room.members.includes(bot.id)) return
       await rt.postToRoom(room, bot, '', { resumed: true, quiet: true, threadId, ...(record.resumed ? { again: true } : {}) })
@@ -437,6 +438,7 @@ export function install(rt) {
       const { botId, cardId, roomId = rt.groupOwners.get(sessionId)?.roomId, threadId = rt.groupOwners.get(sessionId)?.threadId } = list[0]
       const room = roomId === undefined ? undefined : rt.roomOf(roomId)
       const target = reach(rt.botOf(botId), { cardId, roomId, room })
+      if (cardId !== undefined && target.where !== 'card') continue
       let where
       if (target.where === 'group' || (room !== undefined && cardId === undefined)) {
         if (!room.members.includes(botId)) continue
@@ -449,6 +451,7 @@ export function install(rt) {
       await rt.dispatch.sendNotice({ toId: botId, ...where, resumed: true, text: jobsText(list) })
         .catch(error => rt.warn('ds-bot: telling %s about its stopped jobs failed: %s', sessionId, error))
     }
+    rt.cardTurnEnded?.()
     await rt.settleRoomBatches?.()
   }
 
@@ -456,7 +459,7 @@ export function install(rt) {
     const pending = Object.keys(interrupted.turns).length > 0 || Object.keys(interrupted.queued).length > 0 || Object.keys(interrupted.jobs).length > 0
     const timer = pending
       ? setTimeout(() => void resumeAll().catch(error => rt.warn('ds-bot: picking up interrupted work failed: %s', error)), RESUME_DELAY_MS)
-      : setTimeout(() => void rt.load().then(() => rt.settleRoomBatches?.()).catch(error => rt.warn('ds-bot: settling group batches failed: %s', error)), 0)
+      : setTimeout(() => void rt.load().then(() => { rt.cardTurnEnded?.(); return rt.settleRoomBatches?.() }).catch(error => rt.warn('ds-bot: settling group batches failed: %s', error)), 0)
     timer?.unref?.()
     return () => {
       stopped = true

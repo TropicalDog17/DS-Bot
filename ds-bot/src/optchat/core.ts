@@ -106,15 +106,29 @@ function lock(dir) {
 export class Namespace {
   dir: any
   unlock: any
+  readOnly: boolean
   events: any[]
   keys: Map<any, any>
   nodes: Map<any, any>
 
-  constructor(dir, { warn = () => {} } = {}) {
+  constructor(dir, { warn = () => {}, readOnly = false }: { warn?: (...args: any[]) => void; readOnly?: boolean | 'fallback' } = {}) {
     this.dir = dir
+    this.readOnly = false
     mkdirSync(join(dir, 'main'), { recursive: true })
     mkdirSync(join(dir, 'tree'), { recursive: true })
-    this.unlock = lock(dir)
+    if (readOnly === true) {
+      this.readOnly = true
+      this.unlock = () => {}
+    } else {
+      try {
+        this.unlock = lock(dir)
+      } catch (error) {
+        if (readOnly !== 'fallback' || !/another writer \(pid \d+\) owns/.test(String(error?.message ?? ''))) throw error
+        warn('optchat: %s; opening read-only', error.message)
+        this.readOnly = true
+        this.unlock = () => {}
+      }
+    }
     try {
       this.events = loadStream(join(dir, 'main'), validEvent, warn).sort((a, b) => a.i - b.i)
       if (this.events.some((event, index) => event.i !== index)) throw new Error('optchat: transcript IDs are duplicated, missing or out of order')
@@ -131,6 +145,7 @@ export class Namespace {
   close() { this.unlock() }
 
   append(kind, text, { metadata = {}, date, key }: any = {}) {
+    if (this.readOnly) throw new Error(`optchat: ${this.dir} is read-only`)
     if (key !== undefined && this.keys.has(key)) return { event: this.events[this.keys.get(key)], added: false }
     const meta = { ...metadata, ...(key === undefined ? {} : { key }) }
     const event = { i: this.events.length, kind, text, size: utf8(`${kind}: ${text}`), date: date ?? new Date().toISOString(), metadata: meta }
@@ -149,6 +164,7 @@ export class Namespace {
   }
 
   saveNode(node) {
+    if (this.readOnly) throw new Error(`optchat: ${this.dir} is read-only`)
     const row = { l: node.l, i: node.i, text: node.text, size: utf8(node.text) }
     if (!validNode(row)) throw new Error('optchat: empty summary')
     this.publish(row)

@@ -62,6 +62,7 @@ export function createCardThreads({ rt, threads = threadStore, freshRoute, selec
   }
 
   function turnEnded() {
+    if (rt.readOnly?.() !== undefined) return
     const finish = (botId, cardId, sessionId) => {
       void close(botId, cardId, sessionId).catch(error => rt.warn('ds-bot: closing a card thread failed: %s', error))
     }

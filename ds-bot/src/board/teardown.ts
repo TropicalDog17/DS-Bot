@@ -4,10 +4,15 @@ import type { OwnedPane } from './store.ts'
 
 const POLL_MS = 30_000
 const CLOSED_LIMIT = 200
-const FINISHED = new Set(['review', 'done', 'cancelled'])
 const QUIET_AGENT = new Set(['done', 'idle'])
 const SHELLS = new Set(['bash', 'zsh', 'sh', 'fish'])
 type ForegroundProcess = { name: string; argv: string[] }
+
+function cardFinished(card) {
+  if (card === undefined) return false
+  if (card.status === 'done' || card.status === 'cancelled') return true
+  return card.status === 'review' && card.completedBy !== undefined
+}
 
 function waitingWrapper(foreground: ForegroundProcess[]) {
   if (foreground.length !== 2) return false
@@ -21,7 +26,7 @@ function waitingWrapper(foreground: ForegroundProcess[]) {
 
 function eligible(data, owned: OwnedPane | undefined) {
   if (owned === undefined || owned.closed !== undefined) return false
-  const finished = owned.cardId === undefined ? owned.released === true : FINISHED.has(data.cards[owned.cardId]?.status)
+  const finished = owned.cardId === undefined ? owned.released === true : cardFinished(data.cards[owned.cardId])
   return finished && !Object.values<any>(data.waits ?? {}).some(wait => wait.pane === owned.pane)
 }
 

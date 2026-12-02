@@ -278,3 +278,33 @@ test('retryDelay backs off exponentially and caps at MAX_RETRY_MS', () => {
   assert.equal(retryDelay(10_000, 3), 40_000)
   assert.equal(retryDelay(10_000, 10), MAX_RETRY_MS)
 })
+
+test('card threads stay isolated from OptChat writes and history replacement, while still searching long-term memory', async t => {
+  const { root, identity, handle, turn, agent } = await boot(t)
+  identity.set('a1', { botId: 'bot-a' })
+  identity.set('card-1', { botId: 'bot-a', cardId: 'c_1' })
+  const [a1, c1] = await Promise.all(['a1', 'card-1'].map(agent))
+  await turn(a1, 'main memory mango')
+  await handle.idle()
+  for (let k = 0; k < 4; k += 1) {
+    await turn(c1, `card secret ${k} ${'z'.repeat(150)}`)
+    await handle.idle()
+  }
+  const ns = handle.space('bot-a')
+  assert.equal(ns.search('card secret').length, 0, 'card thread events do not enter the shared Bot namespace')
+  assert.equal(c1.session.snapshotEvents().filter(event => typeof event.surfaceOp === 'object').length, 0, 'card thread surface is not replaced with shared Bot history')
+  const search = root.tools.get('optchat_search')
+  assert.match(await search.execute({ query: 'mango' }, { agent: c1 }), /main memory mango/)
+})
+
+test('readOnly namespace reads and searches without taking a write lock or mutating disk', t => {
+  const dir = join(temp(t), 'bot-ro')
+  const writer = openNamespace(dir)
+  writer.append('user', 'hello readonly')
+  closeNamespace(dir)
+  const ro = openNamespace(dir, { readOnly: true })
+  t.after(() => closeNamespace(dir))
+  assert.equal(ro.readOnly, true)
+  assert.equal(ro.search('readonly').length, 1)
+  assert.throws(() => ro.append('user', 'blocked'), /read-only/)
+})
