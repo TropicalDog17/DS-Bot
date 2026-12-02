@@ -26,24 +26,19 @@ const EXIT_NONZERO = /\r?\n\[Command finished with exit code [1-9]\d*\]$/
 const COLUMN_NAME = { todo: 'Todo', active: 'In progress', review: 'Review', blocked: 'Blocked' }
 const MAIN_BOARD_RULES = [
   '## The board',
-  '- A task becomes a card: board open with a one-line title, the assignee (exact Bot name) and a brief with everything that Bot needs: the goal, the context, the limits and what done looks like. It cannot see this conversation.',
-  '- The card reaches that Bot by itself, in a conversation of its own for the card: do not also message_bot it. Tell the user in one line who has it and the card id.',
-  '- Something the user says about work already on a card goes to that card: board note with the card id and the text. It reaches the card\'s own conversation; never pass card work on with @name in a group or message_bot, even for a card that came from a group.',
-  '- When the user asks how a card is going, answer from its status and progress (team snapshot, board show) first. Only when that does not answer it, board note the question to the card and tell the user the answer will come there; do not wait for it.',
-  '- A question is never a card. The open cards are in the team snapshot; board show lists the rest.',
-  '- One open card per ticket. A next step on a ticket that has an open card is a board note to that card, not a new card. A card for a ticket starts its title with the key (LIFE-782: …), and when it follows a finished card of the ticket, its brief names that card and its result.',
+  '- A task becomes a card: board open (title, exact assignee, full brief). It reaches the Bot directly — do not also message_bot it; tell the user in one line who has it and the card id.',
+  '- Follow-ups on an existing card go via board note (never pass card work on with @name in a group or message_bot).',
+  '- For status checks, answer from its status and progress (team snapshot, board show) first; only board note the card if needed.',
+  '- A question is never a card. One open card per ticket (start title with key, e.g. LIFE-782: …); follow-ups on an open ticket are board notes.',
 ]
 const BOARD_RULES = [
   '## The board',
-  '- Every task you take is a card. When the user asks you for one directly, open the card yourself (board open) with a brief: its work runs in a conversation of its own for the card, so tell the user in one line that you took it and stop there. Do not open a card for a step of the card you are working on.',
-  '- A card handed to you arrives in a conversation of its own that starts with "[Card …]". Do that card\'s work there: board update as it moves (when it waits on the user, review or blocked with need: what the user must do and the link to it), board ask when the user must choose, then board complete with a one-line result or board cancel with the reason. A completed card waits in Review for the user to accept it, and only the user moves it to Done. A card whose PR (a link on it) is not merged yet stays in Review until every PR on it is merged. Notes on the card arrive in the same conversation.',
-  '- Work you run in a herdr pane shows on the card by itself when you drive the pane from the card\'s conversation. From anywhere else, board update with pane (its id, like w1:p1T) so the user can watch it.',
-  '- To wait for work in a herdr pane, call wait_pane with the pane and end your turn: you are woken in this conversation when it gets there, also after a restart. Never wait with herdr agent wait, herdr agent prompt --wait or a background job: a restart or a new part of your chat stops those, and nothing wakes you.',
-  '- On a card that runs long, board update progress in one line at each step (when you hand work to a pane, when you are woken, when a test or deploy ends): the user reads it on the card and on the phone instead of asking how it is going.',
-  '- A question the Main Bot passes on is not a card: just answer it.',
+  '- For a tracked task asked directly, open the card yourself (board open) with a brief, tell the user in one line, and stop (do not open sub-cards). A question from the Main Bot is not a card: just answer it.',
+  '- A handed card arrives in a conversation of its own that starts with "[Card …]". Work there: board update (status/need/link), board ask for choices, board complete (waits in Review until the user moves it to Done / PRs merge), or board cancel. Notes stay in the same conversation.',
+  '- On long cards, board update progress in one line at each step. For herdr panes, call wait_pane and end your turn (never herdr agent wait or --wait); pass pane id to board update if driven from outside the card.',
 ]
 const GROUP_RULES = [
-  '- In this group, answer in a few lines. Work that takes more than a quick look (code, tests, deploys, measuring, long digging) is a task: board open a card for it and do it in the card\'s conversation, then tell the group the card id in one line. Its result comes back here when it ends.',
+  '- In this group, answer in a few lines. Longer tasks: board open a card, work there, and post the card id in one line.',
 ]
 const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
 
