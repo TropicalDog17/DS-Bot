@@ -374,11 +374,16 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
           return { error: String(error?.message ?? error), code: error?.code }
         }
       }
-      case 'note':
+      case 'note': {
+        if (typeof body.askId === 'string') {
+          const replied = await answerAsk({ id: body.askId, answer: body.text, requestId: undefined, origin, fromReply: true })
+          if (replied.code !== 'bot/stale') return replied
+        }
         return userNote(String(body.id ?? ''), body.text, undefined, {
           ...(typeof body.threadId === 'string' ? { threadId: body.threadId } : {}),
           ...(Number.isInteger(body.rootIndex) ? { rootIndex: body.rootIndex } : {}),
         })
+      }
       case 'pane':
         return readPane(String(body.id ?? ''), String(body.pane ?? ''))
       case 'file':

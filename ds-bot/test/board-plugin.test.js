@@ -328,6 +328,23 @@ test('a Bot asks the user with options: the card moves to Review and the pick co
   assert.deepEqual(h.team.sent.at(-1), ['b', `Note on card ${card.id} "Deploy": Production`])
 })
 
+test('a note written to an open ask in a thread replies to it there, and a stale ask leaves a thread note', async (t) => {
+  const h = host(t)
+  await h.tool({ action: 'open', brief: 'Deliver it.', title: 'Release' })
+  const [card] = h.cards()
+  await h.post('note', { id: card.id, text: 'Release conversation' })
+  const rootId = h.cards()[0].notes.at(-1).id
+  await h.tool({ action: 'ask', id: card.id, threadId: rootId, question: 'Ship?', options: ['Yes', 'No'] })
+  const askId = h.cards()[0].notes.at(-1).id
+  assert.equal((await h.post('note', { id: card.id, text: 'after the demo', askId, threadId: rootId })).ok, true)
+  const { by, text, threadId, answerTo } = h.cards()[0].notes.at(-1)
+  assert.deepEqual({ by, text, threadId, answerTo }, { by: 'user', text: 'after the demo', threadId: rootId, answerTo: askId })
+  assert.deepEqual(h.team.cardEvents.filter(event => event.event === 'card.closed').map(entry => [entry.id, entry.outcome]), [[askId, 'replied']])
+  assert.equal((await h.post('note', { id: card.id, text: 'one more thing', askId, threadId: rootId })).ok, true)
+  assert.equal(h.cards()[0].notes.at(-1).threadId, rootId)
+  assert.equal(h.cards()[0].notes.at(-1).answerTo, undefined)
+})
+
 test('the Board page adds, moves, notes and cancels; notes reach the Bot through dsBotNotes', async (t) => {
   const h = host(t, { threads: false })
   const state = await h.post('state')
