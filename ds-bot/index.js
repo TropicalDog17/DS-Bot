@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import * as diagnostics from './src/host/diagnostics.ts'
 import * as store from './src/host/store.ts'
+import * as argForms from './src/host/arg-forms.ts'
 import * as sessionIdentity from './src/host/session-identity.ts'
 import * as companions from './src/host/companions.ts'
 import * as models from './src/host/models.ts'
@@ -46,6 +47,8 @@ import * as phone from './src/host/phone.ts'
 import * as channel from './src/host/channel.ts'
 import * as remote from './src/host/remote.ts'
 import * as mobile from './src/host/mobile.ts'
+import * as cards from './src/host/card-lifecycle.ts'
+import * as delivery from './src/host/delivery.ts'
 import * as feed from './src/host/feed.ts'
 import * as im from './src/host/im/index.ts'
 import * as officeSkills from './src/host/office-skills.ts'
@@ -55,7 +58,7 @@ export { COLORS } from './src/host/constants.ts'
 
 export { name, inject } from './src/host/entry.ts'
 
-const MODULES = [diagnostics, store, sessionIdentity, companions, ledger, models, providers, permissions, settlement, turns, steer, handoffs, dispatch, roster, folders, privacy, agents, prompt, routing, timeContext, tools, chatIndex, groups, agentCommands, approvals, resume, memory, images, parts, changes, avatarLibrary, secrets, connectors, capabilities, learning, schedules, browser, browserPlugins, computer, usage, update, dshUpdate, thinking, mobile, feed, phone, im, channel, remote, officeSkills, localAgents]
+const MODULES = [diagnostics, store, argForms, sessionIdentity, companions, ledger, models, providers, permissions, settlement, turns, steer, handoffs, dispatch, roster, folders, privacy, agents, prompt, routing, timeContext, tools, chatIndex, groups, agentCommands, approvals, resume, memory, images, parts, changes, avatarLibrary, secrets, connectors, capabilities, learning, schedules, browser, browserPlugins, computer, usage, update, dshUpdate, thinking, feed, mobile, cards, phone, im, delivery, channel, remote, officeSkills, localAgents]
 
 export function apply(ctx, config = {}) {
   createRuntime(ctx, config)

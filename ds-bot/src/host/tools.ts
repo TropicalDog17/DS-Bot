@@ -696,7 +696,7 @@ export function install(rt) {
       const id = exec.agent?.id
       const member = rt.groupOwners.get(id)
       if (member?.threadId !== undefined) return 'Question cards only work in the group\'s main chat. In a thread, ask in your message instead.'
-      if (member === undefined && !rt.chatOwners.has(id)) return `Only Bots on the team can use ask_user. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
+      if (!rt.isBotSession(id)) return `Only Bots on the team can use ask_user. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
       const room = member === undefined ? undefined : rt.roomOf(member.roomId)
       const target = room === undefined ? id : rt.sessionOfRoom(room)
       const open = room === undefined ? undefined : state.questions[target]
@@ -707,15 +707,14 @@ export function install(rt) {
       if (error !== undefined) return error
       const { id: cardId, ...asked } = card
       if (room !== undefined) await rt.flushRoomSteps?.(id)
-      state.questions[target] = {
+      rt.openCard('question', target, {
         id: cardId,
         ...(exec.callId ? { callId: exec.callId } : {}),
-        ...(room === undefined ? {} : { callSessionId: id, askedBy: member.botId }),
+        ...(room === undefined ? {} : { callSessionId: id, askedBy: member.botId, botId: member.botId, roomId: room.id }),
         ...asked,
         askedAt: Date.now(),
-      }
-      await rt.save()
-      rt.cardShown?.(target, 'question', state.questions[target].question)
+      })
+      await rt.save({ required: true })
       exec.concludeTurn?.()
       return 'The card is on screen; the user\'s answer arrives as their next message.'
     },
@@ -741,15 +740,14 @@ export function install(rt) {
       if (checked.interactive && args.await_reply === false) return 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.'
       const awaitReply = args.await_reply ?? checked.interactive
       if (!awaitReply) return 'The view is on screen.'
-      state.views[id] = {
+      rt.openCard('view', id, {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         title,
         view,
         askedAt: Date.now(),
-      }
-      await rt.save()
-      rt.cardShown?.(id, 'view', title)
+      })
+      await rt.save({ required: true })
       exec.concludeTurn?.()
       return 'The view is on screen; the user\'s answer arrives as their next message.'
     },

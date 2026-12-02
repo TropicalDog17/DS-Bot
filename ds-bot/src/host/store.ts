@@ -381,6 +381,11 @@ export function install(rt) {
     return warnReadOnly()
   }
 
+  let events = []
+  const afterSaveEvent = (event, data, pending?) => {
+    events.push({ event, data: structuredClone(data), written: pending?.then(() => true, () => false) })
+  }
+
   const save = ({ required = false } = {}) => {
     if (stopped) return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
     indexSessions()
@@ -395,6 +400,9 @@ export function install(rt) {
       state.revision += 1
       state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
       const snapshot = JSON.stringify(state)
+      const batch = events
+      events = []
+      const revision = state.revision
       const temp = `${statePath}.${process.pid}.tmp`
       try {
         await mkdir(home, { recursive: true })
@@ -414,11 +422,18 @@ export function install(rt) {
         ensureLock()
         await replaceFile(temp, statePath, ensureLock)
         seen = stamp()
+        for (const { event, data, written } of batch) {
+          if (written !== undefined && !(await written)) continue
+          rt.publishFeed?.(event, {
+            ...data, revision, ...(event === 'card.open' ? { push: rt.pushSurfaces?.(data.kind, data) ?? [] } : {}),
+          })
+        }
         rt.capabilitiesStateSaved?.()
         for (const listener of savedListeners) {
           try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
       } catch (error) {
+        events = [...batch, ...events]
         await unlink(temp).catch(() => {})
         throw error
       }
@@ -487,6 +502,7 @@ export function install(rt) {
       delete byBot[botId]
       if (Object.keys(byBot).length === 0) delete room.threadSessions[key]
       delete state.switching[sid]
+      rt.closeCardsForSession(sid, 'removed')
       sessionIndex.removeGroupMember(sid)
       rt.cancelApprovals?.(sid)
       void ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true }).catch(() => {})
@@ -495,7 +511,7 @@ export function install(rt) {
   }
   const dropGroupSession = (room, botId) => {
     if (room.memberDirs !== undefined) delete room.memberDirs[botId]
-    if (state.questions[sessionOfRoom(room)]?.askedBy === botId) delete state.questions[sessionOfRoom(room)]
+    rt.closeCardsAskedBy(sessionOfRoom(room), botId, 'removed')
     dropThreadSessionsOf(room, botId)
     const sessionId = room.sessions?.[botId]
     if (sessionId === undefined) return
@@ -503,6 +519,7 @@ export function install(rt) {
     for (const segment of room.segments?.[botId] ?? []) delete state.switching[segment.sessionId]
     if (room.segments !== undefined) delete room.segments[botId]
     delete state.switching[sessionId]
+    rt.closeCardsForSession(sessionId, 'removed')
     sessionIndex.removeGroupMember(sessionId)
     rt.cancelApprovals?.(sessionId)
     // A plain archive refuses a running Session, which would go on working for a group
@@ -517,6 +534,7 @@ export function install(rt) {
       delete byBot[botId]
       if (Object.keys(byBot).length === 0) delete room.threadSessions[threadId]
       if (room.threadSessions !== undefined && Object.keys(room.threadSessions).length === 0) delete room.threadSessions
+      rt.closeCardsForSession(sid, 'removed')
       sessionIndex.removeGroupMember(sid)
       rt.cancelApprovals?.(sid)
       void ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true }).catch(() => {})
@@ -525,6 +543,7 @@ export function install(rt) {
     const sessionId = room.sessions?.[botId]
     if (sessionId === undefined) return
     delete room.sessions[botId]
+    rt.closeCardsForSession(sessionId, 'removed')
     sessionIndex.removeGroupMember(sessionId)
     rt.cancelApprovals?.(sessionId)
     void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
@@ -551,14 +570,8 @@ export function install(rt) {
     return () => savedListeners.delete(listener)
   }
 
-  const closeCard = (sessionId, card, outcome) => {
-    if (typeof card?.callId !== 'string') return
-    const target = typeof card.callSessionId === 'string' ? card.callSessionId : sessionId
-    state.closedCards[target] = { ...own(state.closedCards, target), [card.callId]: outcome }
-  }
-
   Object.assign(rt, {
-    state, load, save, refresh, readOnly, hasLoaded, syncReadOnly, own, onSaved, closeCard,
+    state, load, save, refresh, readOnly, hasLoaded, syncReadOnly, own, onSaved, afterSaveEvent,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession,
     sessionIndex, chatOwners, groupOwners, roomOwners, pastOwners, onSessionIdentityChange,
     groupSessionsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,

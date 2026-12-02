@@ -394,6 +394,7 @@ test('a note to a card steers its thread; a note to the Bot\'s own chat still qu
   const h = await boardFixture(t)
   const id = await h.add()
   assert.equal(h.prompts.at(-1).mode, 'queue')
+  h.rt.live.set(h.rt.cardSession('writer', id), { turn: {} })
   const sent = await h.note(id)
   assert.deepEqual([sent.sessionId, sent.mode], [h.rt.cardSession('writer', id), 'steer'])
   await h.rt.companions.notes.deliver({ botId: 'writer', text: 'A word.' })

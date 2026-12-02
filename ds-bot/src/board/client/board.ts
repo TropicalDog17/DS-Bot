@@ -264,7 +264,7 @@ const Thread = memo(function Thread({ notes, roster, awaiting, worker, live, pic
   }, [ctxMenu !== null])
   const cards = roster.board?.cards ?? {}
   const asked = notes.findLastIndex(note => Array.isArray(note.options) && note.options.length > 0)
-  const answer = asked < 0 ? undefined : notes.slice(asked + 1).find(note => note.by === undefined || note.by === USER)
+  const answer = asked < 0 ? undefined : notes.slice(asked + 1).find(note => (note.by === undefined || note.by === USER) && ((notes[asked].id !== undefined && note.answerTo === notes[asked].id) || notes[asked].options.includes(note.text)))
   const working = Array.isArray(live?.steps) && live.steps.length > 0 ? live.steps : undefined
   const waiter = roster.byId?.[awaiting?.botId ?? (working ? worker : undefined)]
   const open = roster.board?.trace === 'all'
@@ -292,7 +292,7 @@ const Thread = memo(function Thread({ notes, roster, awaiting, worker, live, pic
           fromBot
             ? h(BotText, { text: note.text, cards, className: 'bt-board-msg-text' })
             : h('span', { className: 'bt-board-msg-text' }, nameCards(note.text, cards)),
-          index === asked ? h(Options, { options: note.options, picked: answer?.text, pick: answer === undefined ? pick : undefined, busy }) : null,
+          index === asked ? h(Options, { options: note.options, picked: answer?.text, pick: answer === undefined && typeof note.id === 'string' && pick !== undefined ? option => pick(note.id, option) : undefined, busy }) : null,
           replies.length > 0 && canThread ? h(ThreadBar, { replies, roster, unread, onOpen: openHere }) : null,
           h('div', { className: 'bt-board-msg-foot' },
             h('span', { className: 'bt-board-age' }, clockLabel(note.at ?? 0)),
@@ -564,7 +564,7 @@ export function CardDetail({ card, roster, actions, live, onOpenCard, activeThre
       },
     )
   }, [actions, card.id, activeThread, activeThreadId, activeThreadKey])
-  const handlePick = useCallback(option => sendNote(option), [sendNote])
+  const handlePick = (askId, option) => run(actions.boardAnswer(askId, option))
   const send = () => {
     if (sendDisabled) return
     editDraft('')

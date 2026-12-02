@@ -101,7 +101,7 @@ async function start({ services = {}, privateBot = true, archives, memberPick = 
   }))).json()
   const state = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: agentOf(sessionId), name, callId: 'c1' })
-  const guard = ctx.listeners.get('tools/execute')[0]
+  const guard = ctx.listeners.get('tools/execute').find(fn => fn.name === 'privacyGuard')
   const run = async (name, args, sessionId, agent = agentOf(sessionId)) => {
     let ran = false
     const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }

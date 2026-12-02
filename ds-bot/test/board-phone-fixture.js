@@ -6,6 +6,7 @@ import { after } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { startRelayServer } from '../../link/server/server.ts'
+import { API_VERSION } from '../src/host/mobile.ts'
 import * as hostPlugin from '../index.js'
 import { RelayTransport, RpcClient, SecureTransport, deviceIdFor, generateKeyPair, parsePairingUri, randomToken } from '../link.js'
 import * as boardPlugin from '../src/board/entry.ts'
@@ -90,7 +91,7 @@ export async function pair(t, { mountBoard = true, fixture } = {}) {
   const secure = new SecureTransport(relay, self, peer, { hello: { pairingCode: offer.code, name: 'Pixel' }, handshakeTimeoutMs: 2_000 })
   client = new RpcClient(secure, 5_000)
   await client.connect()
-  const board = (endpoint, payload) => client.rpc('bot', { endpoint: 'board', payload: { endpoint, payload } })
+  const board = (endpoint, payload) => client.rpc('bot', { api: API_VERSION, endpoint: 'board', payload: { endpoint, payload } })
   const stored = () => JSON.parse(readFileSync(file, 'utf8')).cards[card.id]
   return { board, card, stored, file, local, webBoard: (endpoint, payload) => post(ROUTE, endpoint, payload) }
 }

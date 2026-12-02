@@ -3,6 +3,7 @@
 // route for the board, and registers the page through DS Bot's `dsBotPages` seat only
 // when that route answers. With ds-bot/board off, nothing shows and nothing changes.
 import { createElement as h, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { watchSurface } from '../../client/surface-feed.ts'
 import { createSource } from '../../client/sources.ts'
 import { BoardScreen } from './board.ts'
 import { BoardIcon } from './icons.ts'
@@ -10,9 +11,6 @@ import { CARD_LINK_ORIGIN, cardTagNode, cardTagRule, linkCards } from './card-ta
 import { hostText, t } from '../../client/i18n.ts'
 
 export const BOARD_ROUTE = 'api/ds-bot-board'
-const POLL_MS = 4000
-const WATCH_MS = 8000
-const LIVE_MS = 1000
 
 // One call to the plugin's route. A route that is not there (the plugin is off) answers
 // with the app's HTML or a 404, which is `undefined` here; a refusal throws its message.
@@ -47,6 +45,7 @@ function BoardPage({ live, focus, call, close, paneLeft, leaving, prefsSource })
     boardAdd: card => act('add', card),
     boardMove: (id, status) => act('move', { id, status }),
     boardReassign: (id, assignee) => act('reassign', { id, assignee }),
+    boardAnswer: (askId, answer) => act('answer', { askId, answer }),
     boardNote: (id, text, thread?) => act('note', { id, text, ...(thread ?? {}) }),
     boardCancel: (id, reason) => act('cancel', { id, reason }),
     boardSeen: (id, threadId?) => act('seen', { id, ...(threadId === undefined ? {} : { threadId }) }),
@@ -69,13 +68,11 @@ export function replyNotice(card, bots) {
   return t('{name} replied on {card}', { name, card: card.key ?? card.title })
 }
 
-export function boardWatch(pages, { first, call, openMs = POLL_MS, liveMs = LIVE_MS, closedMs = WATCH_MS, setTimer = setInterval, clearTimer = clearInterval }) {
+export function boardWatch(pages, { first, call, subscribe }) {
   const source = createSource(first)
   let open = 0
   let focus = null
-  const waits = view => Object.values<any>(view?.cards ?? {}).some(card => card?.awaiting !== undefined || Object.keys(card?.threadAwaiting ?? {}).length > 0) || Object.keys(view?.live ?? {}).length > 0
-  let waiting = waits(first)
-  const told = new Set(unreadOf(first).map(entry => entry.key))
+  let told = new Set(unreadOf(first).map(entry => entry.key))
   const take = (view) => {
     const fresh = unreadOf(view)
     pages.mark('board', fresh.length > 0)
@@ -85,48 +82,32 @@ export function boardWatch(pages, { first, call, openMs = POLL_MS, liveMs = LIVE
         pages.alert('board', replyNotice(card, view.bots ?? []), () => { focus = card.id })
       }
     }
-    for (const { key } of fresh) told.add(key)
+    told = new Set(fresh.map(entry => entry.key))
     source.set(view)
-    if (waits(view) !== waiting) { waiting = !waiting; pace() }
   }
-  const refresh = () => {
-    const current = source.getSnapshot()
-    const payload = current?.revision !== undefined ? { since: current.revision, liveKey: current.liveKey } : undefined
-    return Promise.resolve().then(() => call('state', payload)).then((value) => {
-      if (!value) return
+  const refresh = async (current = () => true) => {
+    try {
+      const previous = source.getSnapshot()
+      const payload = previous?.revision === undefined ? undefined : { since: previous.revision, liveKey: previous.liveKey }
+      const value = await call('state', payload)
+      if (!value || !current()) return
       if (value.unchanged === true) {
-        if (value.live !== undefined) {
-          const latest = source.getSnapshot()
-          const next = { ...latest, live: value.live, liveKey: value.liveKey }
-          source.set(next)
-          if (waits(next) !== waiting) { waiting = !waiting; pace() }
-        }
-        return
-      }
-      take(value)
-    }, () => {})
-  }
-  let timer
-  const pace = () => {
-    clearTimer(timer)
-    const ms = open === 0 ? closedMs : waiting ? liveMs : openMs
-    timer = setTimer(() => { if (globalThis.document?.visibilityState !== 'hidden') refresh() }, ms)
+        if (value.live !== undefined && source.getSnapshot().revision === previous.revision) source.set({ ...previous, live: value.live, liveKey: value.liveKey })
+      } else take(value)
+    } catch {}
   }
   pages.mark('board', unreadOf(first).length > 0)
-  pace()
+  const stop = watchSurface(subscribe, event => event === 'hello' || event === 'board.changed'
+    || (open > 0 && (event === 'live' || event === 'turn.state')), refresh)
   return {
-    source,
-    take,
-    refresh,
+    source, take, refresh, stop,
     opened() {
       open += 1
-      pace()
-      refresh()
-      return () => { open -= 1; pace() }
+      void refresh()
+      return () => { open -= 1 }
     },
     show(id) { focus = id },
     focus() { const id = focus; focus = null; return id },
-    stop() { clearTimer(timer) },
   }
 }
 
@@ -150,7 +131,7 @@ function tagCards(live, cardTags) {
   return () => { offWatch(); off?.() }
 }
 
-export function installBoardPage(pages, { call = boardCall, retryMs = 3000, watchMs = WATCH_MS, cardTags, prefsSource = createSource(undefined) }: any = {}) {
+export function installBoardPage(pages, { call = boardCall, retryMs = 3000, subscribe, cardTags, prefsSource = createSource(undefined) }: any = {}) {
   let disposed = false
   let unregister
   let untag
@@ -169,7 +150,7 @@ export function installBoardPage(pages, { call = boardCall, retryMs = 3000, watc
           return h(BoardPage, { live, focus, call, close, paneLeft, leaving, prefsSource })
         },
       })
-      live = boardWatch(pages, { first: value, call, closedMs: watchMs })
+      live = boardWatch(pages, { first: value, call, subscribe })
       untag = cardTags === undefined ? undefined : tagCards(live, cardTags)
     }, () => { if (!disposed && tries > 0) timer = setTimeout(() => probe(tries - 1), retryMs) })
   }

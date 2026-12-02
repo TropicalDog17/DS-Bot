@@ -411,7 +411,7 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
       onFail: () => clearJustAnswered('question', question.id),
     })
   }
-  const onDismiss = () => run(() => actions.dismissQuestion(sessionId))
+  const onDismiss = () => run(() => actions.dismissQuestion(sessionId, question.id))
   return h('div', { ref: boxRef, className: bare ? 'bt-q-hold' : (inline ? 'bt-q-inline' : 'bt-q-dock') },
     h(viewFor(question), { key: question.id, question, asker, onAnswer, onDismiss, onInteract: hold, busy, ownAnswer: question.allowCustom === true, raised: !inline, enterToSend }))
 }
@@ -440,9 +440,19 @@ export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions,
 
 export function QuestionDock({ sessionId, useRoster, useCards, useHeldCards, actions }) {
   const question = useRoster(value => value.questions?.[sessionId])
+  const roomQuestions = useRoster(value => {
+    const room = value.roomsById?.[sessionId]
+    if (room === undefined) return ''
+    const list = Object.values<{ roomId?: string; threadId?: number }>(value.questions ?? {})
+      .filter(card => card.roomId === room.id && card.threadId === undefined)
+    return list.length > 0 ? JSON.stringify(list) : ''
+  })
   const enterToSend = useRoster(value => sendsOnEnter(value.prefs))
   const bots = useRoster(value => value.bots)
-  const askerOf = card => (card?.askedBy === undefined ? undefined : bots?.find(bot => bot.id === card.askedBy)?.name)
+  const askerOf = card => {
+    const id = card?.askedBy ?? (card?.roomId === undefined ? undefined : card?.botId)
+    return id === undefined ? undefined : bots?.find(bot => bot.id === id)?.name
+  }
   const drawn = useCards?.(state => state[sessionId]?.[question?.callId] > 0) === true
   const held = useHeldCards?.(state => state[sessionId]?.[heldCardKey('question', question?.id)] > 0) === true
   const inPart = (question?.callSessionId ?? sessionId) === sessionId
@@ -465,6 +475,7 @@ export function QuestionDock({ sessionId, useRoster, useCards, useHeldCards, act
     if (exiting) setExiting(null)
     return undefined
   }, [sessionId, question?.id, visible])
+  if (roomQuestions !== '') return JSON.parse(roomQuestions).map(card => h(PendingQuestion, { key: card.id, sessionId: card.sessionId ?? sessionId, question: card, actions, inline: false, enterToSend, asker: askerOf(card) }))
   if (!visible) {
     if (question === undefined && exiting) {
       return h('div', { className: 'bt-q-dock', 'data-leaving': '' },

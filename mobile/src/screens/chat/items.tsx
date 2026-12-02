@@ -27,6 +27,7 @@ export interface ChatItem {
   text?: string
   time?: number
   seq?: number
+  roomRoot?: number
   turn?: number
   role?: string
   // A group round's event (mobile.js replyItem): failed, missed, approval, done…

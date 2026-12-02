@@ -772,8 +772,7 @@ export function install(rt) {
       delete state.bots[id]
       rt.dropOrphanCapabilities?.(bot)
       for (const part of parts) {
-        delete state.questions[part]
-        if (state.views !== undefined) delete state.views[part]
+        rt.closeCardsForSession(part, 'removed')
         if (state.closedCards !== undefined) delete state.closedCards[part]
         delete state.exchangeTurns[part]
         delete state.switching[part]

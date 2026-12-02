@@ -263,39 +263,41 @@ export default {
 
     // A topic deleted in Telegram takes the message to General instead, and DS Bot
     // forgets the topic so the next message makes a new one.
-    const toChat = async (chat, method, params) => {
+    const toChat = async (chat, method, params, keepTopic) => {
       const target = targetOf(chat)
       try {
         return await call(method, { ...target, ...params })
       } catch (error) {
         if (target.message_thread_id === undefined || !topicGone(error)) throw error
         handlers.onTopicGone?.(chat.key)
+        if (keepTopic) throw error
         return await call(method, { chat_id: target.chat_id, ...params })
       }
     }
 
-    const send = async (chat, { text, buttons }) => {
+    const send = async (chat, { text, buttons, replyTo, keepTopic }) => {
       const chunks = chunkTelegram(text, TEXT_LIMIT)
-      let messageId
+      const messageIds = []
+      const reply = Number.isInteger(replyTo) ? { reply_parameters: { message_id: replyTo } } : {}
       for (const [index, chunk] of chunks.entries()) {
         const markup = index === chunks.length - 1 && buttons?.length > 0
           ? { reply_markup: { inline_keyboard: buttons.map(button => [{ text: button.label, callback_data: button.data }]) } }
           : {}
         const sendOne = async (body) => {
           try {
-            return await toChat(chat, 'sendMessage', { text: body, parse_mode: 'HTML', ...markup })
+            return await toChat(chat, 'sendMessage', { text: body, parse_mode: 'HTML', ...markup, ...reply }, keepTopic)
           } catch (error) {
             // Telegram rejects entities it cannot parse; the same text goes plain.
             if (body !== chunk.text && /can't parse entities|parse entities/i.test(String(error?.message ?? ''))) {
-              return await toChat(chat, 'sendMessage', { text: chunk.text, ...markup })
+              return await toChat(chat, 'sendMessage', { text: chunk.text, ...markup, ...reply }, keepTopic)
             }
             throw error
           }
         }
         const sent = await sendOne(chunk.html)
-        messageId = sent?.message_id ?? messageId
+        if (sent?.message_id !== undefined) messageIds.push(sent.message_id)
       }
-      return { messageId }
+      return { messageId: messageIds.at(-1), messageIds }
     }
 
     const sendFile = async (chat, { name, data, caption }) => {

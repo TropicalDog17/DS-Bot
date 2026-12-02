@@ -18,6 +18,12 @@ test('the release build signs with the upload key when the build names one, else
   assert.equal(sign(signed), signed)
 })
 
+test('a release built for x86_64 keeps its own libraries and strips x86', () => {
+  const signed = sign(gradle, 'x86_64')
+  assert.match(signed, /variant\.packaging\.jniLibs\.excludes\.addAll\(\["\*\*\/x86\/\*\*"\]\)/)
+  assert.doesNotMatch(signed, /"\*\*\/x86_64\/\*\*"/)
+})
+
 test('incremental prebuild upgrades an older v2-only signing block in place', () => {
   const legacy = gradle
     .replace(/signingConfigs \{\n(\s*debug \{[^}]*\})/, (_w, debug) => `signingConfigs {\n${debug}\n        release {\n            if (System.getenv('DSBOT_ANDROID_KEYSTORE')) {\n                storeFile file(System.getenv('DSBOT_ANDROID_KEYSTORE'))\n                storePassword System.getenv('DSBOT_ANDROID_KEYSTORE_PASSWORD')\n                keyAlias System.getenv('DSBOT_ANDROID_KEY_ALIAS')\n                keyPassword System.getenv('DSBOT_ANDROID_KEY_PASSWORD') ?: System.getenv('DSBOT_ANDROID_KEYSTORE_PASSWORD')\n            }\n        }`)

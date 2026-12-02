@@ -1,31 +1,31 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNotifyPrefs, writeNotifyPrefs } from '../src/client/notify.ts'
+import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notificationKind, readNotifyPrefs, writeNotifyPrefs } from '../src/client/notify.ts'
 
-const base = { enabled: true, muted: false, group: false, viewing: false, focused: false }
+const base = { enabled: true, muted: false, viewing: false, focused: false }
+const reply = { event: 'reply', data: { push: ['web'] } }
 
-test('a reply notifies only when the conversation is not being watched', () => {
-  const reply = { before: { completionUnread: false }, after: { completionUnread: true } }
-  assert.equal(notifyKind({ ...base, ...reply }), 'reply')
-  assert.equal(notifyKind({ ...base, ...reply, viewing: true, focused: true }), undefined)
-  assert.equal(notifyKind({ ...base, ...reply, viewing: true }), 'reply')
-  assert.equal(notifyKind({ ...base, before: { completionUnread: true }, after: { completionUnread: true } }), undefined)
+test('a routed reply notifies only when the conversation is not being watched', () => {
+  assert.equal(notificationKind({ ...base, ...reply }), 'reply')
+  assert.equal(notificationKind({ ...base, ...reply, viewing: true, focused: true }), undefined)
+  assert.equal(notificationKind({ ...base, ...reply, viewing: true }), 'reply')
 })
 
-test('a card waiting on the user notifies in a group too, and once', () => {
-  const question = { before: {}, after: { pendingInteraction: { id: 'q1' } } }
-  assert.equal(notifyKind({ ...base, group: true, ...question }), 'question')
-  assert.equal(notifyKind({ ...base, group: true, before: question.after, after: question.after }), undefined)
+test('the web adapter honors the push destination for questions and replies', () => {
+  assert.equal(notificationKind({ ...base, event: 'card.open', data: { push: ['web', 'phone'], roomId: 'room' } }), 'question')
+  assert.equal(notificationKind({ ...base, event: 'card.open', data: { push: ['phone'] } }), undefined)
+  assert.equal(notificationKind({ ...base, event: 'reply', data: { push: ['im'] } }), undefined)
 })
 
-test('a group says nothing for an ordinary reply: that is @-mentions (#945), not this', () => {
-  assert.equal(notifyKind({ ...base, group: true, before: {}, after: { completionUnread: true } }), undefined)
+test('the web adapter can notify for a thread reply and ignores a user line', () => {
+  const event = 'thread.line'
+  assert.equal(notificationKind({ ...base, event, data: { push: ['web'], botId: 'bot' } }), 'reply')
+  assert.equal(notificationKind({ ...base, event, data: { push: ['web'] } }), undefined)
 })
 
 test('the switches and the mute win over the event', () => {
-  const reply = { before: {}, after: { completionUnread: true } }
-  assert.equal(notifyKind({ ...base, ...reply, enabled: false }), undefined)
-  assert.equal(notifyKind({ ...base, ...reply, muted: true }), undefined)
+  assert.equal(notificationKind({ ...base, ...reply, enabled: false }), undefined)
+  assert.equal(notificationKind({ ...base, ...reply, muted: true }), undefined)
 })
 
 test('what goes out is the name and one line', () => {
@@ -55,8 +55,8 @@ test('the badge counts conversations with something new', () => {
 
 
 test('initial unread and pending snapshots do not replay notifications', () => {
-  assert.equal(notifyKind({ ...base, after: { completionUnread: true } }), undefined)
-  assert.equal(notifyKind({ ...base, after: { pendingInteraction: 'existing-card' } }), undefined)
+  assert.equal(notificationKind({ ...base, event: 'hello', data: { completionUnread: true } }), undefined)
+  assert.equal(notificationKind({ ...base, event: 'revision', data: { pendingInteraction: 'existing-card' } }), undefined)
 })
 
 test('questions and group approvals use stable conversation ids after part switches', () => {
@@ -65,8 +65,5 @@ test('questions and group approvals use stable conversation ids after part switc
   const statuses = new Map([['part-2', { completionUnread: true }], ['part-1', { completionUnread: true }], ['room-2', {}]])
   const rows = notificationRows({ roster, statuses, approvals: [{ id: 'a1', botId: 'bot', roomId: 'room' }] })
   assert.deepEqual(rows.map(row => [row.id, row.sessionId, row.pending]), [['bot', 'part-2', true], ['room', 'room-2', true]])
-  const prefs = readNotifyPrefs('{"muted":{"bot":true}}')
-  assert.equal(notifyKind({ ...base, before: {}, after: rows[0].status, muted: prefs.muted[rows[0].id] }), undefined)
-  assert.equal(notifyKind({ ...base, before: {}, after: rows[1].status, group: true }), 'question')
   assert.equal(badgeOf(rows), 2)
 })

@@ -116,7 +116,7 @@ export function notesService(rt) {
       const note = cardNote ? prefix + body : body
       const message = where === 'group' ? `@${bot.name} ${note}` : [seed, note].filter(Boolean).join('\n\n')
       const requestId = typeof given === 'string' && given !== '' ? given : randomUUID()
-      await rt.dispatch.sendUser({ sessionId, content: [{ type: 'text', text: message }], requestId, ...(where === 'card' ? { steer: true } : {}) })
+      await rt.sendMessage({ sessionId, content: [{ type: 'text', text: message }], requestId })
       return { sessionId, where: where === 'own' ? 'chat' : where, requestId }
     },
     // { botId, cardId, title?, text } -> { sessionId, requestId } | { error }. Opens the
@@ -133,7 +133,7 @@ export function notesService(rt) {
       const sessionId = await open(botId, cardId, title, roomId, mayOpen)
       if (sessionId === undefined || !mayOpen()) return { error: 'Card threads are not available.' }
       const requestId = randomUUID()
-      await rt.dispatch.sendUser({ sessionId, content: [{ type: 'text', text: brief }], requestId })
+      await rt.sendMessage({ sessionId, content: [{ type: 'text', text: brief }], requestId })
       return { sessionId, requestId }
     },
     // { botId, cardId } -> the Session of the card's open thread, or undefined.
@@ -233,21 +233,33 @@ export function notesService(rt) {
     // { cardId?, botId?, text, options? } -> { sent: number }. A short line to the user's phone: the
     // Main Bot's own IM chats get it with no message of theirs having asked (im/index.js
     // push). A reply to it there comes back through onCardNote.
-    async push({ cardId, botId, text, options }: Record<string, any> = {}) {
+    async push({ cardId, botId, text }: Record<string, any> = {}) {
       const line = oneLine(text, PUSH_MAX)
       if (line === '' || typeof rt.imPush !== 'function') return { sent: 0 }
-      const choices = Array.isArray(options) ? options.map(item => oneLine(item, 80)).filter(Boolean) : undefined
       return {
         sent: await rt.imPush({
           text: line,
           ...(typeof cardId === 'string' ? { cardId } : {}),
           ...(typeof botId === 'string' ? { botId } : {}),
-          ...(choices !== undefined && choices.length > 0 ? { options: choices } : {}),
         }),
       }
     },
     // listener({ cardId, text, requestId }) -> Promise<boolean>: true when it took the
     // reply (the board saves it on the card and delivers it). Returns the unsubscribe.
+    async boardSaved(events) {
+      for (const { event, ask, ...fields } of events) rt.cardEvent(event, 'board', threadOf(ask.botId, ask.cardId), ask, fields)
+      if (events.length > 0) await rt.save({ required: true })
+      rt.publishFeed?.('board.changed', {})
+    },
+    answerBoardAsk: ({ id, answer, origin }) => rt.answerCard({ kind: 'board', id, answer, origin }),
+    onBoardAsks({ read, answer }) {
+      rt.boardAsks = () => read().map(ask => ({ ...ask, sessionId: threadOf(ask.botId, ask.cardId) }))
+      rt.answerBoardAsk = answer
+      return () => {
+        delete rt.boardAsks
+        delete rt.answerBoardAsk
+      }
+    },
     onCardNote(listener) {
       cardNotes.add(listener)
       return () => { cardNotes.delete(listener) }

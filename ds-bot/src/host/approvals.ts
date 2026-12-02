@@ -75,7 +75,7 @@ export function install(rt) {
       id,
       sessionId,
       botId,
-      ...(owner ? { roomId: owner.roomId } : {}),
+      ...(owner ? { roomId: owner.roomId, threadId: owner.threadId } : {}),
       tool: String(request.toolName ?? ''),
       reason: String(request.reason ?? '').slice(0, 500),
       detail: rt.callDetail?.(sessionId, request.callId) ?? {},
@@ -83,15 +83,20 @@ export function install(rt) {
     }
     pending.set(id, entry)
     rt.noteApproval?.(sessionId, { tool: entry.tool, reason: entry.reason.slice(0, 200) })
-    rt.approvalWaiting?.(entry)
+    rt.cardEvent('card.open', 'approval', sessionId, entry)
+    void rt.save().catch(() => {})
     emit('open', { ...entry, answerable: true })
     noticeOpened(entry)
-    const settle = (outcome) => {
+    const settle = (outcome, picked?: string) => {
       if (!pending.has(id)) return false
       pending.delete(id)
       noticeSettled(id)
       rt.noteApproval?.(sessionId, undefined)
       emit('settled', { id, outcome })
+      const closed = outcome === 'cancelled' ? 'removed' : 'answered'
+      const { answer, ...card } = entry
+      rt.cardEvent('card.closed', 'approval', sessionId, card, { outcome: closed, picked: picked ?? outcome })
+      void rt.save().catch(() => {})
       return true
     }
     if (owner === undefined) {
@@ -99,8 +104,8 @@ export function install(rt) {
       const linked = new AbortController()
       request.signal = linked.signal
       return new Promise((resolve, reject) => {
-        const complete = (outcome) => {
-          if (!settle(outcome)) return
+        const complete = (outcome, picked?: string) => {
+          if (!settle(outcome, picked)) return
           resolve(outcome)
           linked.abort()
           if (request.signal === linked.signal) request.signal = original
@@ -124,8 +129,8 @@ export function install(rt) {
     }
     rt.yieldRoomTurn?.(sessionId)
     return new Promise((resolve) => {
-      entry.answer = (outcome) => {
-        if (!settle(outcome)) return
+      entry.answer = (outcome, picked) => {
+        if (!settle(outcome, picked)) return
         resolve(outcome)
       }
       if (request.signal?.aborted) entry.answer('cancelled')
@@ -141,7 +146,7 @@ export function install(rt) {
     if (entry?.answer === undefined) throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
     const outcome = OUTCOMES[choice]
     if (outcome === undefined) throw Object.assign(new Error('Choose allow or reject'), { code: 'bot/invalid' })
-    entry.answer(outcome)
+    entry.answer(outcome, choice)
   }
 
   const cancelApprovals = (sessionId) => {

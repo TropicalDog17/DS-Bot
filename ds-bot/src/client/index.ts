@@ -1,4 +1,5 @@
 import { call } from './api.ts'
+import { surfaceFeed, watchSurface } from './surface-feed.ts'
 import { isHex, inkText, paintCss } from './inks.ts'
 import { DEFAULT_MASK, SHAPES, markupCache, maskOf } from './characters.ts'
 import { createSource, EMPTY_ROSTER, indexRoster, isAgentSession } from './sources.ts'
@@ -70,7 +71,7 @@ import { PASTE_CSS, PasteDock, PasteGuard } from './paste-card.ts'
 import { OPENING_CSS, bindOpeningWait } from './opening.ts'
 import { noticeApprovals } from './approval-notices.ts'
 import { listedOpener } from './open-listed.ts'
-import { needsIdleSample, pollDelay } from './polling.ts'
+import { needsIdleSample } from './polling.ts'
 import { installMotionRest } from './motion-rest.ts'
 import { agentSessionToReuse, singleFlight } from './agent-new.ts'
 import { TextSelectionAction, ANNOTATION_CSS } from './text-annotation.ts'
@@ -161,10 +162,10 @@ export function apply(ctx) {
   const refreshed = new Set()
   let pulls = 0
   let applied = 0
-  const pull = async () => {
+  const pull = async (fresh = false) => {
     const order = ++pulls
     const known = roster.getSnapshot()
-    const value = await call('state', { since: known.revision, models: known.modelsKey ?? '', live: liveKey, locale: language() })
+    const value = await call('state', { locale: language(), ...(fresh ? {} : { since: known.revision, models: known.modelsKey ?? '', live: liveKey }) })
     if (order < applied) return
     applied = order
     const prevLiveKey = liveKey
@@ -198,7 +199,7 @@ export function apply(ctx) {
     if (value.imVia !== undefined && JSON.stringify(value.imVia) !== JSON.stringify(current.imVia ?? {})) live.imVia = value.imVia
     if (value.readOnly !== undefined && (value.readOnly ?? null) !== (current.readOnly ?? null)) live.readOnly = value.readOnly
     if (Object.keys(live).length > 0 && current.ready) roster.set({ ...current, ...live })
-    if (value.unchanged || (value.revision === current.revision && value.modelsKey === current.modelsKey)) {
+    if (value.unchanged || (!fresh && value.revision === current.revision && value.modelsKey === current.modelsKey)) {
       return value.liveKey !== undefined && value.liveKey !== prevLiveKey
     }
     if (Object.keys(seenAt).length === 0) leaveVisits([...value.bots, ...value.rooms].map(entry => entry.id))
@@ -215,7 +216,9 @@ export function apply(ctx) {
     for (const [agentId, sessionId] of pendingAgentSession) {
       if (listed[sessionId] !== undefined || roster.getSnapshot().agentOf[sessionId] !== agentId) pendingAgentSession.delete(agentId)
     }
-    for (const id of [...value.bots.map(currentPart), ...value.rooms.map(room => room.sessionId ?? room.id)]) {
+    const currentParts = new Set([...value.bots.map(currentPart), ...value.rooms.map(room => room.sessionId ?? room.id)])
+    for (const id of refreshed) if (!currentParts.has(id)) refreshed.delete(id)
+    for (const id of currentParts) {
       if (refreshed.has(id)) continue
       refreshed.add(id)
       void Promise.resolve(ctx.sessions.refreshProjections?.(id)).catch(quietly('refresh projections'))
@@ -223,42 +226,25 @@ export function apply(ctx) {
     return true
   }
 
+  const events = surfaceFeed()
   ctx.effect(() => {
-    let stopped = false
-    let running = false
-    let timer
-    let misses = 0
-    // While the host keeps answering that nothing changed, asking every 1.5 s only makes
-    // the renderer serialise requests and compare answers (#1462). The wait stretches to
-    // POLL_MAX_MS and snaps back on the first change, a wake, or any action's own pull.
-    let unchanged = 0
-    const loop = async () => {
-      clearTimeout(timer)
-      if (running || stopped) return
-      running = true
+    let snapshot = true
+    const off = watchSurface(events.subscribe, event => {
+      if (event === 'hello') snapshot = true
+      return ['hello', 'revision', 'live', 'turn.state', 'learning.changed'].includes(event)
+    }, async (current) => {
+      const fresh = snapshot
+      snapshot = false
       try {
-        unchanged = await pull() ? 0 : unchanged + 1
-        misses = 0
-        ui.set(state => (state.bootFailed ? { ...state, bootFailed: false } : state))
+        await pull(fresh)
+        if (current()) ui.set(state => (state.bootFailed ? { ...state, bootFailed: false } : state))
       } catch (error) {
-        if (!stopped) {
-          console.warn('[ds-bot] state', error)
-          // Only a missing Bot API counts toward a failed start: while the
-          // host plugin stays unmounted the route answers 404. A network miss
-          // is the host reconnecting, not a start-up failure (#516).
-          if (error?.code === 'HTTP_404') {
-            misses += 1
-            if (misses >= 10 && !roster.getSnapshot().ready) ui.set(state => (state.bootFailed ? state : { ...state, bootFailed: true }))
-          }
-        }
-      } finally { running = false }
-      if (!stopped) timer = setTimeout(loop, pollDelay(document.hidden ? 10000 : 1500, unchanged))
-    }
-    const wake = () => { if (!document.hidden) { unchanged = 0; void loop() } }
-    document.addEventListener('visibilitychange', wake)
-    void loop()
-    return () => { stopped = true; clearTimeout(timer); document.removeEventListener('visibilitychange', wake) }
-  }, 'ds-bot: roster poll')
+        if (current() && error?.code === 'HTTP_404' && !roster.getSnapshot().ready) ui.set(state => ({ ...state, bootFailed: true }))
+      }
+    })
+    const disconnect = typeof EventSource === 'function' ? events.start() : undefined
+    return () => { off(); disconnect?.() }
+  }, 'ds-bot: surface subscription')
 
   const update = createSource({ available: false, phase: 'idle' })
   let wakeUpdate = () => {}
@@ -928,6 +914,7 @@ export function apply(ctx) {
       return () => {}
     }
   }
+  actions.onSurfaceEvent = events.subscribe
   actions.steerQueued = async (sessionId) => {
     const session = ctx.sessions.binding(sessionId)?.session
     if (session === undefined) return
@@ -1006,6 +993,7 @@ export function apply(ctx) {
   // only when that plugin's route answers. A card's note line in a chat shows as a tag
   // of the card (on releases that draw user text by rules), and so does a card a Bot names.
   ctx.effect(() => installBoardPage(pages.service, {
+    subscribe: events.subscribe,
     prefsSource: { subscribe: roster.subscribe, getSnapshot: () => roster.getSnapshot().prefs },
     cardTags: ({ rule, Node, botText }) => {
       const offLinks = textLinks.add(botText)

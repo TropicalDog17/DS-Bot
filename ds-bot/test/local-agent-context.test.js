@@ -483,6 +483,7 @@ function localPart({ context, team, decision = 'switch', note = goodNote('from-t
       return compact
     },
   }
+  rt.moveCards = () => {}
   partsInstall(rt)
   const idle = () => ctx.listeners.get('agent/status').forEach(listener => listener({ agent, status: 'idle' }))
   const settle = async () => {

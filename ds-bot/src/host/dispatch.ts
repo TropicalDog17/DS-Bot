@@ -1,3 +1,4 @@
+import { sendMode, type SendIntent, type Surface } from './send-policy.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import {
@@ -128,6 +129,7 @@ export interface SavedDelivery {
   role?: DeliveryRole | string
   replyTo?: string
   roomId?: string
+  threadId?: number
   audience?: 'user'
   note?: string
   exchangeId: string
@@ -197,6 +199,7 @@ export type BotRequestOutcome =
 export interface GroupRequestInput {
   caller: string
   roomId: string
+  threadId?: number
   name?: string
   payload: Record<string, unknown>
 }
@@ -210,6 +213,7 @@ export interface ReplyInput {
   role?: 'reply' | 'report' | 'stopped' | 'request' | 'room' | 'retry' | string
   replyTo?: string
   roomId?: string
+  threadId?: number
   audience?: 'user'
   note?: string
   exchangeId?: string
@@ -231,13 +235,13 @@ export interface GroupTurnInput {
   toId: string
   sessionId: string
   roomId: string
+  threadId?: number
   text: string
   note?: string
   exchangeId?: string
   images?: unknown[]
   files?: unknown[]
   requests?: string[]
-  steer?: boolean
   askedBy?: string
   resumed?: boolean
 }
@@ -249,6 +253,7 @@ export interface NoticeInput {
   sessionId?: string
   role?: DeliveryRole | string
   roomId?: string
+  threadId?: number
   note?: string
   text: string
   steer?: boolean
@@ -258,11 +263,14 @@ export interface NoticeInput {
   imOrigin?: string
 }
 
-export interface UserPromptInput {
+export interface SendMessage {
   sessionId: string
   content: unknown[]
   requestId?: string
-  steer?: boolean
+  intent?: SendIntent
+  origin?: Surface
+  rootSeq?: number
+  mentions?: unknown
 }
 
 export interface DispatchDeps {
@@ -291,6 +299,7 @@ export interface DispatchDeps {
   pastOwnerOf: (sessionId: string) => { botId?: string; roomId?: string } | undefined
   own: <T>(obj: Record<string, T> | undefined, key: string) => T | undefined
   isRunning: (sessionId: string) => boolean
+  cardOfSession?: (sessionId: string) => string | undefined
   hideBotUnusedTools: (agent: ResolvedAgent) => void
   ensureCapabilities: (sessionId: string) => Promise<unknown>
   eventsBackwards: (sessionId: string, signal?: AbortSignal) => AsyncIterable<{ type?: string; data?: { source?: { exchangeId?: string }; content?: unknown } }>
@@ -315,7 +324,7 @@ export interface Dispatch {
   sendReply: (input: ReplyInput) => Promise<string>
   sendGroupTurn: (input: GroupTurnInput) => Promise<string>
   sendNotice: (input: NoticeInput) => Promise<string>
-  sendUser: (input: UserPromptInput) => Promise<void>
+  sendMessage: (input: SendMessage) => Promise<void>
   resend: (saved: SavedDelivery) => Promise<string>
   attachLong: (text: string, name: string) => Promise<AttachedMessage | undefined>
   fileText: (file: { name?: string }) => Promise<{ text: string; whole: boolean } | undefined>
@@ -557,6 +566,7 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
       role,
       replyTo,
       roomId,
+      threadId,
       audience,
       note,
       exchangeId,
@@ -603,6 +613,7 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
         ...(fromPart ? { senderPart: fromPart } : {}),
         ...(replyTo ? { replyTo } : {}),
         ...(roomId ? { roomId } : {}),
+        ...(threadId === undefined ? {} : { threadId }),
         ...(audience === 'user' ? { audience } : {}),
         ...(deferred ? { deferred: true } : {}),
         ...(resumed ? { resumed: true } : {}),
@@ -735,7 +746,7 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
     return undefined
   }
 
-  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), steer = false }: UserPromptInput): Promise<void> {
+  async function sendMessage({ sessionId: ref, content, requestId = randomUUID(), intent = 'auto', origin }: SendMessage): Promise<void> {
     const past = pastOwnerOf(ref)
     const room = roomOf(ref)
     const sessionId = resolveOwnThread(ref, past)
@@ -743,10 +754,14 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
         : past !== undefined ? sessionOfRoom(roomOf(past.roomId)) : ref)
       ?? ref
     await ensureCapabilities(sessionId)
+    const chat = room !== undefined || past?.roomId !== undefined || roomOf(sessionId) !== undefined ? 'group'
+      : deps.cardOfSession?.(sessionId) === undefined ? 'own' : 'card'
+    const mode = sendMode(chat, isRunning(sessionId), intent)
+    const id = origin !== undefined && !requestId.startsWith(origin + ':') ? origin + ':' + requestId : requestId
     await ctx.sessionController.prompt({
-      requestId,
+      requestId: id,
       sessionId,
-      mode: steer ? 'steer' : 'queue',
+      mode,
       content,
     }, AbortSignal.timeout(30_000))
   }
@@ -880,13 +895,14 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
     sessionId: input.sessionId,
     role: 'room',
     roomId: input.roomId,
+    threadId: input.threadId,
     exchangeId: input.exchangeId ?? randomUUID(),
     note: input.note,
     text: input.text,
     images: input.images,
     files: input.files,
     requests: input.requests,
-    steer: input.steer,
+    steer: sendMode('group', isRunning(input.sessionId), 'auto') === 'steer',
     askedBy: input.askedBy,
     resumed: input.resumed,
   }, { queueInOutbox: true })
@@ -931,7 +947,7 @@ export function createDispatch(deps: DispatchDeps): Dispatch {
     sendReply,
     sendGroupTurn,
     sendNotice,
-    sendUser,
+    sendMessage,
     resend,
     attachLong,
     fileText,
@@ -952,7 +968,8 @@ export function install(rt: Record<string, any>): void {
     sessionOfRoom: room => rt.sessionOfRoom(room),
     pastOwnerOf: sessionId => rt.pastOwners?.get(sessionId),
     own: (obj, key) => rt.own(obj, key),
-    isRunning: sessionId => rt.live?.get(sessionId)?.turn !== undefined,
+    cardOfSession: sessionId => rt.cardOfSession?.(sessionId),
+    isRunning: sessionId => rt.live?.get(sessionId)?.turn !== undefined || rt.hasSubagents?.(sessionId) === true,
     hideBotUnusedTools: agent => rt.hideBotUnusedTools(agent),
     ensureCapabilities: sessionId => rt.ensureCapabilities(sessionId),
     eventsBackwards: (sessionId, signal) => rt.eventsBackwards(sessionId, signal),
@@ -967,6 +984,12 @@ export function install(rt: Record<string, any>): void {
   })
   Object.assign(rt, {
     dispatch,
+    sendMessage: (input: SendMessage) => input.rootSeq === undefined
+      ? dispatch.sendMessage(input)
+      : rt.sendGroupThread(input.sessionId, input.rootSeq, (input.content.find(block => (block as any)?.type === 'text') as { text?: string } | undefined)?.text, { mentions: input.mentions, origin: input.origin, requestId: input.requestId }),
+    stopTurn: ({ botId, roomId, rootSeq }: { botId?: string; roomId?: string; rootSeq?: number }) => botId !== undefined
+      ? rt.stopChat(botId)
+      : rootSeq === undefined ? rt.stopRoomWork(roomId) : rt.stopRoomRound(roomId, rootSeq),
     resolveAgent: dispatch.resolveAgent,
     exchangeText: dispatch.exchangeText,
     attachLong: dispatch.attachLong,

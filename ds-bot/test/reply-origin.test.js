@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import './harness-resolve.mjs'
 import { createReplyOrigin } from '../src/host/reply-origin.ts'
 
@@ -619,4 +620,53 @@ test('a saved carry that no longer resolves is removed on load', async (t) => {
       assert.equal(Object.hasOwn((await savedTeam(loaded)).imReplyOrigins, token), false)
     })
   }
+})
+
+test('an IM message steers a web-started turn and the answer reaches its Telegram chat', async (t) => {
+  const s = await startSwitchHarness(t)
+  const web = await s.rt.channelCall('send', { sessionId: 'a', text: 'Start in the web app' })
+  assert.equal(web.ok, true)
+  const request = s.prompts.at(-1)
+  s.emitEvent('a', 'turn/start', { turn: 1 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: request.requestId }, content: request.content })
+  await s.fake.handlers.onMessage({ chat, sender, text: 'Continue on Telegram' })
+  const steer = s.prompts.at(-1)
+  assert.equal(steer.mode, 'steer')
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: steer.requestId }, content: steer.content })
+  say(s, 'a', 'Continued from Telegram.')
+  completeTurn(s, 'a', 1)
+  assert.deepEqual(await sent(s), [['dm-u1', 'Continued from Telegram.']])
+})
+
+test('a phone can steer a busy chat or queue a message for the next turn', async (t) => {
+  const s = await startSwitchHarness(t)
+  s.emitEvent('a', 'turn/start', { turn: 1 })
+  for (const [intent, mode] of [['auto', 'steer'], ['queue', 'queue']]) {
+    const result = await s.rt.channelCall('send', { sessionId: 'a', text: intent, intent }, undefined, { phone: true })
+    assert.equal(result.ok, true)
+    assert.equal(s.prompts.at(-1).mode, mode)
+    assert.match(s.prompts.at(-1).requestId, /^phone:/)
+  }
+})
+
+test('Telegram edits leftover buttons on boot from the saved card read model', async (t) => {
+  const before = await startSwitchHarness(t)
+  await askOnTelegram(before, 'Start')
+  before.rt.openCard('question', 'a', { id: 'leftover', question: 'Still open?', options: [{ label: 'Yes' }] })
+  await before.rt.save()
+  await before.flush()
+  assert.ok(before.fake.sent.some(job => job.buttons?.some(button => button.data === 'q:leftover:0')))
+  delete before.rt.state.questions.a
+  await before.rt.save()
+  await before.stop()
+  const runtime = JSON.parse(await readFile(join(before.home, 'im', `${before.conn.id}.json`), 'utf8'))
+  assert.equal(runtime.cards['q:leftover']?.length, 1)
+  assert.ok(Number.isInteger(runtime.cards['q:leftover'][0].messageId))
+
+  const after = await startSwitchHarness(t, { home: before.home })
+  assert.equal(after.rt.openCards().length, 0)
+  const deadline = Date.now() + 2000
+  while (after.fake.edited.length === 0 && Date.now() < deadline) await delay(10)
+  assert.ok(after.fake.edited.some(edit => edit.text.includes('Still open?')), `Telegram status was ${after.rt.imStatusView()[before.conn.id]?.state}`)
+  assert.equal(after.fake.sent.length, 0)
 })

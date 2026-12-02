@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { API_VERSION } from '../api-version.ts'
 import type { TeamState } from '../connection.ts'
 import { demoData } from './demo-team.ts'
 import { ensureUnlock } from './gate.ts'
@@ -29,7 +30,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
 
     switch (endpoint) {
       case 'hello':
-        return { api: 1, min: 1, capabilities: ['state', 'state-avatar-refs', 'avatar', 'chat', 'room-chat', 'send', 'feed', 'feed-room', 'notices', 'questions', 'views', 'approvals', 'stop-member-work', 'memory', 'memory-edit', 'usage-summary', 'stop-chat', 'row-meta', 'chat-steps', 'link-feed', 'images', 'write-state'], boot: 'demo', seq: 0 }
+        return { api: API_VERSION, min: API_VERSION, capabilities: ['state', 'state-avatar-refs', 'avatar', 'chat', 'room-chat', 'send', 'feed', 'feed-room', 'notices', 'questions', 'views', 'approvals', 'stop-member-work', 'memory', 'memory-edit', 'usage-summary', 'stop-chat', 'row-meta', 'chat-steps', 'link-feed', 'images', 'write-state'], boot: 'demo', seq: 0 }
       case 'notices':
         return { boot: 'demo', seq: 0, notices: [], reset: false }
       case 'room-chat': {

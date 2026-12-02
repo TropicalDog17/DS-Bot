@@ -64,7 +64,7 @@ test('board questions stay open after a note until the user picks one of the opt
   assert.equal(boardQuestion([...notes, { at: 4, text: 'Patch' }])?.answer, 'Patch')
 })
 
-test('board actions send note, move, cancel and seen payloads and answer a question with note', async () => {
+test('board actions send note, move, cancel and seen payloads and answer a question by ask id', async () => {
   const requests: unknown[] = []
   const call = async (endpoint: string, payload: unknown) => {
     requests.push({ endpoint, payload })
@@ -76,7 +76,7 @@ test('board actions send note, move, cancel and seen payloads and answer a quest
     boardActions.cancel('review', 'Superseded'),
     boardActions.cancel('review'),
     boardActions.seen('review'),
-    boardActions.answer('review', 'Minor'),
+    boardActions.answer('review', 'ask-1', 'Minor'),
   ]) {
     assert.equal(await writeBoard(call, state, action), state)
   }
@@ -86,7 +86,7 @@ test('board actions send note, move, cancel and seen payloads and answer a quest
     { endpoint: 'board', payload: { endpoint: 'cancel', payload: { id: 'review', reason: 'Superseded' } } },
     { endpoint: 'board', payload: { endpoint: 'cancel', payload: { id: 'review' } } },
     { endpoint: 'board', payload: { endpoint: 'seen', payload: { id: 'review' } } },
-    { endpoint: 'board', payload: { endpoint: 'note', payload: { id: 'review', text: 'Minor' } } },
+    { endpoint: 'board', payload: { endpoint: 'answer', payload: { id: 'review', askId: 'ask-1', answer: 'Minor' } } },
   ])
 })
 
@@ -95,7 +95,7 @@ test('board guarded skips writes in read-only mode and explains server errors', 
   let requests = 0
   const call = async () => { requests += 1; return readOnly }
   assert.equal((await readBoard(call)).readOnly, true)
-  for (const action of [boardActions.note('review', 'Note'), boardActions.answer('review', 'Minor'),
+  for (const action of [boardActions.note('review', 'Note'), boardActions.answer('review', 'ask-1', 'Minor'),
     boardActions.move('review', 'done'), boardActions.cancel('review'), boardActions.seen('review')]) {
     await assert.rejects(writeBoard(call, readOnly, action), /board is read-only/)
   }

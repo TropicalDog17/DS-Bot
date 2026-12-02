@@ -20,7 +20,7 @@ export function activeChatTarget(state: StateLike, fallbackBotId?: string): Chat
   if (top?.name !== 'Chat') return undefined
   const params = top.params as Partial<ChatTarget> | undefined
   if ((params?.kind === 'bot' || params?.kind === 'room') && typeof params.id === 'string' && params.id !== '') {
-    return { kind: params.kind, id: params.id }
+    return { kind: params.kind, id: params.id, ...(Number.isInteger(params.rootSeq) ? { rootSeq: params.rootSeq } : {}) }
   }
   return fallbackBotId ? { kind: 'bot', id: fallbackBotId } : undefined
 }

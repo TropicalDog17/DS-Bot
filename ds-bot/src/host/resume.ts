@@ -95,6 +95,7 @@ const triggerOf = info => ({
   ...(info.senderSessionId ? { senderSessionId: info.senderSessionId } : {}),
   ...(info.senderPart ? { senderPart: info.senderPart } : {}),
   ...(info.roomId ? { roomId: info.roomId } : {}),
+  ...(info.threadId === undefined ? {} : { threadId: info.threadId }),
   ...(info.work ? { work: info.work } : {}),
   ...(info.audience ? { audience: info.audience } : {}),
   ...(info.askedBy ? { askedBy: info.askedBy } : {}),
@@ -198,7 +199,7 @@ export function install(rt) {
       case 'job/registered': {
         const data = event.data ?? {}
         if (typeof data.jobId !== 'string') break
-        jobs = { ...jobs, [data.jobId]: { sessionId: id, botId: rt.selfOf(id), ...cardLocation(id), kind: data.kind, label: clip(data.label), since: data.startedAt ?? event.time ?? Date.now() } }
+        jobs = { ...jobs, [data.jobId]: { sessionId: id, botId: rt.selfOf(id), ...cardLocation(id), ...rt.groupOwners.get(id), kind: data.kind, label: clip(data.label), since: data.startedAt ?? event.time ?? Date.now() } }
         persist()
         break
       }
@@ -214,7 +215,7 @@ export function install(rt) {
         const owner = rt.groupOwners.get(id)
         const botId = owner?.botId ?? rt.chatOwners.get(id)
         const info = rt.live.get(id)?.info
-        update(id, () => ({ botId, ...(owner ? { roomId: owner.roomId } : cardLocation(id)), since: event.time ?? Date.now(), ...(info !== undefined ? { trigger: triggerOf(info) } : {}) }))
+        update(id, () => ({ botId, ...(owner ? { roomId: owner.roomId, threadId: owner.threadId } : cardLocation(id)), since: event.time ?? Date.now(), ...(info !== undefined ? { trigger: triggerOf(info) } : {}) }))
         break
       }
       case 'user/message': {
@@ -237,18 +238,20 @@ export function install(rt) {
   rt.noteApproval = (sessionId, approval) => update(sessionId, record => (record === undefined ? record
     : approval === undefined ? (({ approval: _, ...rest }) => rest)(record) : { ...record, approval }))
 
+  rt.resumeInterruptedTurn = resumeTurn
   async function resumeTurn(sessionId, record, stopped = []) {
     const bot = rt.botOf(record.botId)
     if (bot === undefined) return
     const text = stopped.length === 0 ? resumeText(record) : `${resumeText(record)}\n\n${jobsText(stopped)}`
     const { cardId, roomId } = record
+    const threadId = record.threadId ?? record.trigger?.threadId ?? rt.groupOwners.get(sessionId)?.threadId
     const room = roomId === undefined ? undefined : rt.roomOf(roomId)
     const target = reach(bot, { cardId, roomId, room })
     if (roomId !== undefined && (target.where === 'group' || cardId === undefined)) {
       if (room === undefined || !room.members.includes(bot.id)) return
-      await rt.postToRoom(room, bot, '', { resumed: true, quiet: true, ...(record.resumed ? { again: true } : {}) })
+      await rt.postToRoom(room, bot, '', { resumed: true, quiet: true, threadId, ...(record.resumed ? { again: true } : {}) })
       if (record.resumed) return
-      await rt.dispatch.sendGroupTurn({ toId: bot.id, sessionId: target.where === 'group' ? target.sessionId : sessionId, roomId: room.id, note: 'picking up after a restart', resumed: true, text, ...(record.trigger?.askedBy ? { askedBy: record.trigger.askedBy } : {}) })
+      await rt.dispatch.sendGroupTurn({ toId: bot.id, sessionId: threadId !== undefined ? room.threadSessions?.[threadId]?.[bot.id] ?? sessionId : target.where === 'group' ? target.sessionId : sessionId, roomId: room.id, threadId, note: 'picking up after a restart', resumed: true, text, ...(record.trigger?.askedBy ? { askedBy: record.trigger.askedBy } : {}) })
       return
     }
     if (record.resumed) return
@@ -431,13 +434,13 @@ export function install(rt) {
       stopped.delete(sessionId)
     }
     for (const [sessionId, list] of stopped) {
-      const { botId, cardId, roomId = rt.groupOwners.get(sessionId)?.roomId } = list[0]
+      const { botId, cardId, roomId = rt.groupOwners.get(sessionId)?.roomId, threadId = rt.groupOwners.get(sessionId)?.threadId } = list[0]
       const room = roomId === undefined ? undefined : rt.roomOf(roomId)
       const target = reach(rt.botOf(botId), { cardId, roomId, room })
       let where
       if (target.where === 'group' || (room !== undefined && cardId === undefined)) {
         if (!room.members.includes(botId)) continue
-        where = { sessionId: target.where === 'group' ? target.sessionId : sessionId, role: 'room', roomId, note: 'picking up after a restart' }
+        where = { sessionId: threadId !== undefined ? room.threadSessions?.[threadId]?.[botId] ?? sessionId : target.where === 'group' ? target.sessionId : sessionId, role: 'room', roomId, threadId, note: 'picking up after a restart' }
       } else {
         const ownPart = cardId !== undefined ? { sessionId: target.sessionId }
           : rt.selfOf(sessionId) === botId && rt.isBotSession(sessionId) ? { sessionId } : {}

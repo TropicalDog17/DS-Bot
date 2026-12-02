@@ -767,6 +767,7 @@ test('a running turn of a local-agent part is not checked before its steps', asy
     resolveAgent: async id => ({ id, session: { id, deriveMessages: () => [] }, status: 'idle' }),
     teamTools: [],
   }
+  rt.moveCards = () => {}
   partsInstall(rt)
   const listener = ctx.listeners.get('agent/pre-step')?.[0]
   assert.ok(listener !== undefined)
@@ -845,6 +846,7 @@ test('a fresh part carries the deterministic handoff', async () => {
     resolveModelInfo: async () => ({}),
     llmRequests: new Map(),
   }
+  rt.moveCards = () => {}
   partsInstall(rt)
   assert.equal(typeof rt.newPart, 'function')
   await rt.newPart('s1')

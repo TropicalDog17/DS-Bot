@@ -379,6 +379,7 @@ test('a handoff answer is an answer in the history pages, with its outcome', () 
     roomOf: () => undefined,
     chatOf: () => 'b2',
   }
+  rt.moveCards = () => {}
   installParts(rt)
   const reply = handoffReply(BOT_HOLD, 'skip')
   const items = rt.displayItems('b2', [

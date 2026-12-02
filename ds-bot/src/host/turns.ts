@@ -98,6 +98,7 @@ export function install(rt) {
       sessionId: id,
       role: keeps ? info.role : 'retry',
       ...(keeps && info.roomId ? { roomId: info.roomId } : {}),
+      ...(keeps && info.threadId !== undefined ? { threadId: info.threadId } : {}),
       ...(keeps && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
       ...(info?.work ? { work: info.work } : {}),
       ...(keeps && info.audience ? { audience: info.audience } : {}),
@@ -464,7 +465,7 @@ export function install(rt) {
     .map(([id, entry]) => [id, entry.steeredAt]))
 
   const roomWorkView = () => {
-    const speaking = new Set([...roomProgress.values()].flatMap(round => round.slots
+    const speaking = new Set([...roomProgress.values()].filter(round => round.threadId === undefined).flatMap(round => round.slots
       .filter(slot => slot.status === 'speaking').map(slot => `${round.roomId}:${slot.id}`)))
     const rooms = {}
     const add = (roomId, botId, work) => {
@@ -473,11 +474,11 @@ export function install(rt) {
     }
     for (const [id, entry] of live) {
       const owner = rt.groupOwners.get(id)
-      if (entry.turn !== undefined && owner !== undefined) add(owner.roomId, owner.botId, { since: entry.since, ...doingOf(entry) })
+      if (entry.turn !== undefined && owner !== undefined && owner.threadId === undefined) add(owner.roomId, owner.botId, { since: entry.since, ...doingOf(entry) })
     }
     for (const [id] of subagentsByParent) {
       const owner = rt.groupOwners.get(id)
-      const sub = owner !== undefined ? subagentDoingOf(id) : undefined
+      const sub = owner !== undefined && owner.threadId === undefined ? subagentDoingOf(id) : undefined
       if (sub !== undefined) add(owner.roomId, owner.botId, sub)
     }
     for (const job of rt.switchJobs()) {
@@ -827,6 +828,7 @@ export function install(rt) {
           }
         } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
           if (rt.roomOf(id) && source.kind === 'user') {
+            if (rt.closeCardsForRoom(rt.roomOf(id).id, undefined, 'replied')) void rt.save().catch(() => {})
             const content = Array.isArray(event.data.content) ? event.data.content : []
             const images = content.filter(block => block?.type === 'image' && !block.offloaded).map(block => block.attachment)
             const files = content.filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
@@ -834,18 +836,7 @@ export function install(rt) {
           }
           const own = rt.chatOwners.get(id)
           if (own !== undefined) rt.userWrote(own)
-          let dropped = false
-          if (state.questions[id] !== undefined) {
-            rt.closeCard(id, state.questions[id], 'replied')
-            delete state.questions[id]
-            dropped = true
-          }
-          if (state.views?.[id] !== undefined) {
-            rt.closeCard(id, state.views[id], 'replied')
-            delete state.views[id]
-            dropped = true
-          }
-          if (dropped) void rt.save().catch(() => {})
+          if (rt.closeCardsForSession(id, 'replied')) void rt.save().catch(() => {})
         }
         break
       }

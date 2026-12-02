@@ -9,6 +9,7 @@ import { listComputers, onPrefsChange, readPrefs } from '../store.ts'
 import { Drawer, useDrawer } from './Drawer.tsx'
 import { DEMO, useTeam } from '../team/context.tsx'
 import { notificationDestination, usePhoneNotifications } from '../team/phone-notifications.ts'
+import { phoneLinkActive } from '../team/notifications.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { t } from '../ui/i18n.ts'
 import { shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
@@ -201,7 +202,7 @@ function ChatScreenB({ route, navigation }: any) {
     </View>
   )
   const onMissing = () => { void SecureStore.deleteItemAsync(LAST_KEY); if (fallback !== undefined) navigation.setParams({ kind: 'bot', id: fallback.id }) }
-  return <ChatView key={`${computer?.hostDeviceId ?? ''}:${kind}:${id}`} bot={bot} room={room} header={header} onMissing={onMissing} />
+  return <ChatView key={`${computer?.hostDeviceId ?? ''}:${kind}:${id}`} bot={bot} room={room} header={header} onMissing={onMissing} initialRoot={params?.rootSeq} onCloseRoot={() => navigation.setParams({ rootSeq: undefined })} />
 }
 
 function NeedsSheet({ navigation }: any) {
@@ -269,12 +270,12 @@ function NoticeBanner() {
     return onFeed((event, data) => {
       if (event !== 'notice' || AppState.currentState === 'background' || !NOTICE_BANNER_KINDS.has(String(data?.kind ?? '')) || !banners.current) return
       const target: ChatTarget = data.roomId !== undefined && data.roomId !== null
-        ? { kind: 'room', id: data.roomId }
+        ? { kind: 'room', id: data.roomId, ...(Number.isInteger(data.rootSeq) ? { rootSeq: data.rootSeq } : {}) }
         : { kind: 'bot', id: data.botId ?? '' }
       if (!target.id) return
       // The chat on screen already shows its own messages and cards.
       const active = activeChatTarget(navigation.getState(), fallbackRef.current)
-      if (active?.kind === target.kind && active.id === target.id) return
+      if (active?.kind === target.kind && active.id === target.id && active.rootSeq === target.rootSeq) return
       const body = typeof data.text === 'string' && data.text.length > 0
         ? data.text
         : data.kind === 'done' ? t('Finished') : t('New reply')
@@ -317,7 +318,8 @@ function PhoneNotifications({ hostId }: { hostId: string }) {
     const open = () => {
       if (!navigation.getState()?.routes.length) return false
       drawer.close()
-      openChat(navigation, destination.target)
+      if (destination.target.kind === 'board') navigation.navigate('Board', { cardId: destination.target.id })
+      else openChat(navigation, destination.target)
       clearLastNotificationResponse()
       return true
     }
@@ -336,6 +338,7 @@ const RISE = Platform.OS === 'android' ? 'slide_from_bottom' as const : 'default
 function Inner({ initial }: { initial: ChatTarget | null }) {
   const { dark, p } = useTheme()
   const { computer } = useTeam()
+  const phoneHost = Platform.OS === 'android' && phoneLinkActive(DEMO, computer) ? computer?.hostDeviceId : undefined
   return (
     <View style={{ flex: 1 }}>
     <NoticeBanner />
@@ -359,7 +362,7 @@ function Inner({ initial }: { initial: ChatTarget | null }) {
         <Stack.Screen name="NewGroup" component={NewGroup} />
       </Stack.Group>
     </Stack.Navigator>
-    {Platform.OS === 'android' && !DEMO && computer !== null ? <PhoneNotifications hostId={computer.hostDeviceId} /> : null}
+    {phoneHost !== undefined ? <PhoneNotifications hostId={phoneHost} /> : null}
     </View>
   )
 }

@@ -164,3 +164,77 @@ test('the card leaves with the Bot that asked it', async (t) => {
   rt.dropGroupSession(rt.roomOf('r1'), 'writer')
   assert.equal(rt.state.questions.r1, undefined)
 })
+
+test('two surfaces racing to answer the same group card: first wins, second gets bot/stale, one card.closed fires', async (t) => {
+  const { ask, prompts, stop } = await start()
+  t.after(stop)
+  const closed = []
+  const off = rt.feedTap((event, data) => { if (event === 'card.closed') closed.push(data) })
+  t.after(off)
+  await ask('writer-ops', NAME)
+  const id = rt.state.questions.r1.id
+  const [first, second] = await Promise.allSettled([
+    rt.answerCard({ kind: 'question', sessionId: 'r1', id, answer: { selected: ['Scout'] }, origin: 'web' }),
+    rt.answerCard({ kind: 'question', sessionId: 'r1', id, answer: { selected: ['Lookout'] }, origin: 'im', requestId: 'im:telegram:race' }),
+  ])
+  assert.equal(first.status, 'fulfilled')
+  assert.equal(second.status, 'rejected')
+  assert.equal(second.reason?.code, 'bot/stale')
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].content[0].text, '@Writer\nWhich name? Scout')
+  assert.equal(closed.length, 1)
+  assert.equal(closed[0].outcome, 'answered')
+  assert.equal(closed[0].roomId, 'r1')
+  assert.equal(closed[0].botId, 'writer')
+})
+
+test('a group card notifies the phone through the feed with the room and asking Bot, and moves on rollover', async (t) => {
+  const { ask, stop } = await start()
+  t.after(stop)
+  const notices = []
+  const moved = []
+  const off = rt.feedTap((event, data) => {
+    if (event === 'notice') notices.push(data)
+    if (event === 'card.moved') moved.push(data)
+  })
+  t.after(off)
+  await ask('writer-ops', NAME)
+  const notice = notices.find(item => item.kind === 'question')
+  assert.ok(notice, 'phone gets a question notice')
+  assert.equal(notice.roomId, 'r1')
+  assert.equal(notice.botId, 'writer')
+  assert.equal(notice.title, 'Ops')
+  assert.equal(notice.text, 'Which name?')
+  rt.moveCards('r1', 'r1-part-2')
+  await rt.save()
+  assert.equal(rt.state.questions.r1, undefined)
+  assert.equal(rt.state.questions['r1-part-2'].callSessionId, 'writer-ops')
+  assert.equal(moved.length, 1)
+  assert.equal(moved[0].from, 'r1')
+  assert.equal(moved[0].sessionId, 'r1-part-2')
+})
+
+test('a failed group answer send reopens the card so it can be answered again', async (t) => {
+  const { ask, call, prompts, stop } = await start()
+  t.after(stop)
+  await ask('writer-ops', NAME)
+  const id = rt.state.questions.r1.id
+  const originalPrompt = rt.ctx.sessionController.prompt
+  let failNext = true
+  rt.ctx.sessionController.prompt = async (request) => {
+    if (failNext) {
+      failNext = false
+      throw new Error('offline')
+    }
+    return originalPrompt(request)
+  }
+  const failed = await call('answer-question', { sessionId: 'r1', questionId: id, answer: { selected: ['Scout'] } })
+  assert.equal(failed.ok, false)
+  assert.ok(rt.state.questions.r1 !== undefined)
+  assert.equal(rt.state.questions.r1.answering, undefined)
+  const retry = await call('answer-question', { sessionId: 'r1', questionId: id, answer: { selected: ['Lookout'] } })
+  assert.equal(retry.ok, true)
+  assert.equal(rt.state.questions.r1, undefined)
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].content[0].text, '@Writer\nWhich name? Lookout')
+})
