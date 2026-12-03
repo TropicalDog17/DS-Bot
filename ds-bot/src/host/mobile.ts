@@ -418,10 +418,18 @@ export function install(rt) {
       ? rt.chatOwners.get(sessionId) ?? pastOwner?.botId ?? rt.botOf(sessionId)?.id
       : undefined)
     if (botId === undefined && room === undefined) throw Object.assign(new Error('Unknown session'), { code: 'bot/not-found' })
+    const botCardSessions = (id) => {
+      const bot = id === undefined ? undefined : rt.botOf(id)
+      if (bot === undefined) return []
+      return [
+        ...(bot.openParts ?? []).flatMap(part => [part.sessionId, ...(part.segments ?? []).map(s => s.sessionId)]),
+        ...(bot.closedCards ?? []).flatMap(part => [part.sessionId, ...(part.segments ?? []).map(s => s.sessionId)]),
+      ]
+    }
     const owned = new Set([
       ...(room !== undefined && memberBotId === undefined ? [rt.sessionOfRoom(room)] : []),
       ...(room !== undefined && memberBotId !== undefined && room.sessions?.[memberBotId] ? [room.sessions[memberBotId]] : []),
-      ...(room === undefined && botId !== undefined ? [rt.chatOf(botId)] : []),
+      ...(room === undefined && botId !== undefined ? [rt.chatOf(botId), ...botCardSessions(botId)] : []),
       ...rt.partsOf(botId, room?.id).map(part => part.sessionId),
     ].filter(Boolean))
     if (presentedSeq !== undefined && !owned.has(sessionId)) throw unavailable()
@@ -562,13 +570,23 @@ export function install(rt) {
         if (within(realPath, await rt.real(dir))) { allowed = true; break }
       }
       if (!allowed) {
+        const cardParts = (id) => {
+          const bot = id === undefined ? undefined : rt.botOf(id)
+          if (bot === undefined) return []
+          return [
+            ...(bot.openParts ?? []).flatMap(part => [part.sessionId, ...(part.segments ?? []).map(s => s.sessionId)]),
+            ...(bot.closedCards ?? []).flatMap(part => [part.sessionId, ...(part.segments ?? []).map(s => s.sessionId)]),
+          ]
+        }
         const partIds = new Set([
           ...rt.partsOf(botId, room?.id).map(part => part.sessionId),
+          ...(room === undefined ? cardParts(botId) : []),
           ...(authorId !== undefined ? [
             ...rt.partsOf(authorId, room?.id).map(part => part.sessionId),
             ...rt.partsOf(authorId).map(part => part.sessionId),
+            ...cardParts(authorId),
           ] : []),
-        ])
+        ].filter(Boolean))
         for (const partSessionId of partIds) {
           const partAgent = await rt.resolveAgent(partSessionId).catch(() => undefined)
           const partDir = rt.sessionFolder?.(partAgent?.session)

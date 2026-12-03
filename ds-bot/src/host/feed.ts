@@ -38,6 +38,7 @@ export function install(rt) {
   const offSaved = rt.onSaved(() => {
     if (listening()) publish('revision', { revision: state.revision })
   })
+  const offLearning = rt.onLearning?.(() => live())
   rt.publishFeed = (event, data) => {
     if (listening()) publish(event, data)
   }
@@ -122,6 +123,7 @@ export function install(rt) {
       clearInterval(keepalive)
       clearTimeout(liveTimer)
       offSaved()
+      offLearning?.()
       for (const controller of clients) leave(controller)
     }
   }, 'ds-bot: live feed')

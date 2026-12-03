@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -307,4 +307,25 @@ test('readOnly namespace reads and searches without taking a write lock or mutat
   assert.equal(ro.readOnly, true)
   assert.equal(ro.search('readonly').length, 1)
   assert.throws(() => ro.append('user', 'blocked'), /read-only/)
+})
+
+test('optchat recovers cleanly from torn final records and 0-byte lock files', t => {
+  const dir = join(temp(t), 'bot-crash')
+  const ns = openNamespace(dir)
+  ns.append('user', 'before crash')
+  closeNamespace(dir)
+  const mainDir = join(dir, 'main')
+  const file = join(mainDir, readdirSync(mainDir).find(name => name.endsWith('.jsonl')))
+  appendFileSync(file, '{"i":1,"kind":"user","text":"torn')
+  writeFileSync(join(dir, 'lock'), '')
+  const ro = openNamespace(dir, { readOnly: true })
+  assert.equal(ro.events.length, 1)
+  closeNamespace(dir)
+  assert.ok(readFileSync(file, 'utf8').endsWith('"torn'), 'readOnly load must not mutate the torn file')
+  const rw1 = openNamespace(dir)
+  assert.equal(rw1.events.length, 1)
+  closeNamespace(dir)
+  const rw2 = openNamespace(dir)
+  assert.equal(rw2.events.length, 1, 'reopening after torn-line truncation succeeds')
+  closeNamespace(dir)
 })

@@ -313,10 +313,28 @@ export function install(rt) {
   }
   let stopped = false
   let writing = Promise.resolve()
+  const SETTLED_MAX = 100
+  const CURSORS_MAX = 500
+  const pruneStore = (store) => {
+    const settledEntries = Object.entries(store.settled ?? {}) as [string, any][]
+    if (settledEntries.length > SETTLED_MAX) {
+      settledEntries.sort((a, b) => (b[1]?.settledAt ?? 0) - (a[1]?.settledAt ?? 0))
+      store.settled = Object.fromEntries(settledEntries.slice(0, SETTLED_MAX))
+    }
+    const cursorKeys = Object.keys(store.cursors ?? {})
+    if (cursorKeys.length > CURSORS_MAX) {
+      for (const sid of cursorKeys) {
+        if (!rt.chatOwners.has(sid) && !rt.groupOwners.has(sid) && !rt.pastOwners.has(sid)) delete store.cursors[sid]
+      }
+    }
+  }
   const persist = () => {
-    if (stopped) return writing
-    const text = JSON.stringify(data(), null, 1)
+    if (stopped || rt.readOnly?.() !== undefined) return writing
+    const store = data()
+    pruneStore(store)
+    const text = JSON.stringify(store, null, 1)
     writing = writing.then(async () => {
+      if (rt.readOnly?.() !== undefined) return
       await mkdir(dirname(path), { recursive: true })
       const temp = `${path}.${process.pid}.tmp`
       await writeFile(temp, text, 'utf8')
@@ -325,11 +343,15 @@ export function install(rt) {
     return writing
   }
 
+  const offStoreSync = rt.onStoreSync?.(() => {
+    saved = undefined
+  })
+
   const started = new Map()
   const noted = new Map()
   let lastActivity = Date.now()
   ctx.on('agent/status', ({ agent, status }) => {
-    if (stopped) return
+    if (stopped || rt.readOnly?.() !== undefined) return
     const id = agent?.id
     if (id === undefined || !rt.isBotSession(id)) return
     lastActivity = Date.now()
@@ -642,11 +664,13 @@ export function install(rt) {
     return () => {
       stopped = true
       clearInterval(timer)
+      offStoreSync?.()
       return writing
     }
   }, 'ds-bot: learning')
 
   const approving = new Set()
+  const revising = new Set()
   function openProposal(id) {
     const { proposals } = data()
     if (stopped || !Object.hasOwn(proposals, id)) throw Object.assign(new Error('This proposal is no longer open'), { code: 'bot/stale' })
@@ -695,42 +719,48 @@ export function install(rt) {
 
   async function revise({ id, note }) {
     const proposal = openProposal(id)
+    if (revising.has(id)) throw Object.assign(new Error('This proposal is already being revised'), { code: 'bot/busy' })
     if (typeof note !== 'string' || note.trim() === '') throw Object.assign(new Error('Enter what you want changed'), { code: 'bot/invalid' })
-    const bot = revisionBot(proposal)
-    const { action, name, description, content, edits, folder } = proposal
-    const agents = proposal.kind === 'agents'
-    const original = agents ? { edits } : { action, name, description, content }
-    const revision = [
-      'Revise the original proposal according to the user’s note. Keep the original language unless the note asks to change it.',
-      `Original proposal:\n${JSON.stringify(original, null, 2)}`,
-      `User’s revision note:\n${note.trim()}`,
-    ].join('\n\n')
-    let current
-    let request
-    if (agents) {
-      if (await rt.real(folder) !== folder) throw new Error('The project folder changed since this was proposed')
-      await rt.workFolder(folder)
-      current = await agentsFile(folder)
-      if (current === undefined) {
-        if (await exists(join(folder, 'AGENTS.md'))) throw new Error('AGENTS.md is too large to review')
-        if (!await exists(join(folder, '.git'))) throw new Error('This folder no longer has a project marker')
+    revising.add(id)
+    try {
+      const bot = revisionBot(proposal)
+      const { action, name, description, content, edits, folder } = proposal
+      const agents = proposal.kind === 'agents'
+      const original = agents ? { edits } : { action, name, description, content }
+      const revision = [
+        'Revise the original proposal according to the user’s note. Keep the original language unless the note asks to change it.',
+        `Original proposal:\n${JSON.stringify(original, null, 2)}`,
+        `User’s revision note:\n${note.trim()}`,
+      ].join('\n\n')
+      let current
+      let request
+      if (agents) {
+        if (await rt.real(folder) !== folder) throw new Error('The project folder changed since this was proposed')
+        await rt.workFolder(folder)
+        current = await agentsFile(folder)
+        if (current === undefined) {
+          if (await exists(join(folder, 'AGENTS.md'))) throw new Error('AGENTS.md is too large to review')
+          if (!await exists(join(folder, '.git'))) throw new Error('This folder no longer has a project marker')
+        }
+        request = agentsRequest({ folder, current, revision })
+      } else {
+        request = skillRequest({ ...skillContext(bot, skillsOf(), learnedOf(bot)), revision })
       }
-      request = agentsRequest({ folder, current, revision })
-    } else {
-      request = skillRequest({ ...skillContext(bot, skillsOf(), learnedOf(bot)), revision })
+      const reply = await learningShot(bot, agents ? agentsSystem() : skillSystem(), rt.redactSecrets(request))
+      openProposal(id)
+      const currentBot = revisionBot(proposal)
+      const next = agents
+        ? agentsProposal(currentBot, folder, current, reply)
+        : skillProposal(currentBot, reply, skillsOf(), learnedOf(currentBot))
+      if (next === undefined) throw new Error('The Bot did not return a usable revision')
+      settle(proposal, 'revised')
+      data().proposals[next.id] = { ...next, revisionOf: id }
+      await persist()
+      notifyLearning()
+      return { revised: true, id: next.id }
+    } finally {
+      revising.delete(id)
     }
-    const reply = await learningShot(bot, agents ? agentsSystem() : skillSystem(), rt.redactSecrets(request))
-    openProposal(id)
-    const currentBot = revisionBot(proposal)
-    const next = agents
-      ? agentsProposal(currentBot, folder, current, reply)
-      : skillProposal(currentBot, reply, skillsOf(), learnedOf(currentBot))
-    if (next === undefined) throw new Error('The Bot did not return a usable revision')
-    settle(proposal, 'revised')
-    data().proposals[next.id] = { ...next, revisionOf: id }
-    await persist()
-    notifyLearning()
-    return { revised: true, id: next.id }
   }
 
   const agentsApplying = new Map()

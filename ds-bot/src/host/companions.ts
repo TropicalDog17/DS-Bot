@@ -48,9 +48,9 @@ export function notesService(rt) {
   const cardInfos = new Set<(...args: any[]) => any>()
   const roomOf = roomId => typeof roomId === 'string' ? rt.roomOf(roomId) : undefined
   const open = (botId, cardId, title, roomId, mayOpen) => rt.openCardThread?.(botId, cardId, oneLine(title, 80), roomId, mayOpen)
-  function cardStatus(cardId) {
+  function cardStatus(cardId, botId?) {
     for (const status of cardStatuses) {
-      const known = status(cardId)
+      const known = status(cardId, botId)
       if (known !== undefined) return known
     }
   }
@@ -60,7 +60,7 @@ export function notesService(rt) {
       if (known !== undefined) return known
     }
   }
-  const cardOpen = (botId, cardId) => cardStatus(cardId) ?? !rt.cardThreads?.isClosed(botId, cardId)
+  const cardOpen = (botId, cardId) => cardStatus(cardId, botId) ?? !rt.cardThreads?.isClosed(botId, cardId)
   const threadOf = (botId, cardId) => {
     const target = reach(typeof botId === 'string' ? rt.botOf(botId) : undefined, { cardId })
     return target.where === 'card' ? target.sessionId : undefined
@@ -129,7 +129,7 @@ export function notesService(rt) {
       if (typeof cardId !== 'string' || cardId === '') return { error: 'A card thread needs a card id.' }
       const brief = keepLines(text, BRIEF_MAX)
       if (brief === '') return { error: 'A card needs a brief.' }
-      const mayOpen = () => cardStatus(cardId) !== false
+      const mayOpen = () => cardStatus(cardId, botId) !== false
       const sessionId = await open(botId, cardId, title, roomId, mayOpen)
       if (sessionId === undefined || !mayOpen()) return { error: 'Card threads are not available.' }
       const requestId = randomUUID()
@@ -143,6 +143,7 @@ export function notesService(rt) {
     },
     // A synchronous read for callers that already awaited roster.ready().
     hasCardThread: ({ botId, cardId }) => threadOf(botId, cardId) !== undefined,
+    readOnly: () => rt.readOnly?.() !== undefined,
     // { botId, cardId } -> true while the card's thread is in a turn, false while it is
     // open and quiet, undefined when the card has no thread. Synchronous, as hasCardThread.
     cardBusy({ botId, cardId }: Record<string, any> = {}) {

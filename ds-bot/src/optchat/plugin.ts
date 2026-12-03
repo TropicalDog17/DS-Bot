@@ -25,6 +25,7 @@ export function recordsOf(event) {
     const kind = event.data?.source?.kind
     if (kind === HISTORY_KIND) return []
     const text = textOf(event.data.content)
+    if (text.startsWith('[Handoff · part ')) return []
     return text === '' ? [] : [{ kind: kind === 'user' ? 'user' : 'note', text, metadata: { source_kind: String(kind ?? '') } }]
   }
   if (event.type === 'assistant/message') {
@@ -50,15 +51,21 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
   const seqMax = new Map()
   const pending = new Map()
   const jobs = new Map()
-  const timers = new Set<any>()
+  const timers = new Map<string, any>()
   const errors = new Map()
   const failures = new Map()
   const stop = new AbortController()
 
   function space(botId) {
+    const hostReadOnly = identity.readOnly?.() === true
     let ns = spaces.get(botId)
-    if (ns !== undefined) return ns
-    ns = openNamespace(join(config.root, botId), { warn, readOnly: 'fallback' })
+    if (ns !== undefined) {
+      if (!ns.readOnly || hostReadOnly) return ns
+      closeNamespace(join(config.root, botId))
+      spaces.delete(botId)
+      seqMax.delete(botId)
+    }
+    ns = openNamespace(join(config.root, botId), { warn, readOnly: hostReadOnly ? true : 'fallback' })
     const index = new Map()
     for (const event of ns.events) {
       const { session_id: sid, seq } = event.metadata
@@ -75,7 +82,7 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
   }
 
   function write(owner, sessionId, event) {
-    if (owner.cardId !== undefined) return
+    if (owner.cardId !== undefined || identity.isCardSession?.(sessionId) === true) return
     const ns = space(owner.botId)
     if (ns.readOnly) return
     const index = seqMax.get(owner.botId)
@@ -86,7 +93,7 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
       index.set(`${sessionId}:${event.seq}`, Math.max(index.get(`${sessionId}:${event.seq}`) ?? -1, result.event.i))
       added ||= result.added
     })
-    if (added) kick(owner.botId)
+    if (added && !timers.has(owner.botId)) kick(owner.botId)
   }
 
   function capture(sessionId, event) {
@@ -136,14 +143,17 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
         errors.delete(botId)
         failures.delete(botId)
       } catch (error) {
+        if (stop.signal.aborted) return
         errors.set(botId, error)
         const streak = (failures.get(botId) ?? 0) + 1
         failures.set(botId, streak)
         const waitMs = retryDelay(settings.retryMs, streak)
         warn('optchat: summary for %s failed, retrying in %dms: %s', botId, waitMs, error?.message ?? error)
-        const timer = setTimeout(() => { timers.delete(timer); kick(botId) }, waitMs)
+        const prior = timers.get(botId)
+        if (prior !== undefined) clearTimeout(prior)
+        const timer = setTimeout(() => { timers.delete(botId); kick(botId) }, waitMs)
         timer.unref?.()
-        timers.add(timer)
+        timers.set(botId, timer)
       } finally {
         jobs.delete(botId)
       }
@@ -152,7 +162,7 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
 
   function replaceHistory(agent) {
     const owner = ownerOf(agent.id)
-    if (owner === undefined || owner === null || owner.cardId !== undefined) return undefined
+    if (owner === undefined || owner === null || owner.cardId !== undefined || identity.isCardSession?.(agent.id) === true) return undefined
     flush(agent.id, owner)
     const session = agent.session
     const ns = space(owner.botId)
@@ -163,7 +173,8 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
     let start = events.findIndex(event => CONVERSATION.has(event?.type))
     if (start < 0) return undefined
     const turnStarts = []
-    for (let k = start; k < events.length && CONVERSATION.has(events[k]?.type); k += 1) {
+    for (let k = start; k < events.length; k += 1) {
+      if (!CONVERSATION.has(events[k]?.type)) continue
       if (events[k].type === 'user/message' && events[k].data?.source?.kind !== HISTORY_KIND) turnStarts.push(k)
     }
     const keep = turnStarts.length - settings.keepTurns
@@ -173,6 +184,7 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
     let limit = 0
     for (let k = start; k < end; k += 1) {
       const event = events[k]
+      if (!CONVERSATION.has(event?.type)) continue
       if (event.type === 'user/message' && event.data?.source?.kind === HISTORY_KIND) {
         limit = Math.max(limit, Number(event.data.source.upTo) || 0)
         continue
@@ -253,13 +265,14 @@ export function install(ctx, config, { identity, llm = ctx.llm, warn = (...args)
       try { replaceHistory(payload.agent) } catch (error) { warn('optchat: history replacement skipped for %s: %s', payload.agent.id, error?.message ?? error) }
     }
     return next()
-  })
+  }, { prepend: true })
   const unsubscribe = identity.subscribe?.(() => { for (const sessionId of [...pending.keys()]) flush(sessionId) })
   const unregister = tools.map(tool => ctx.tools.register(tool))
 
   async function dispose() {
     stop.abort()
-    for (const timer of timers) clearTimeout(timer)
+    for (const timer of timers.values()) clearTimeout(timer)
+    timers.clear()
     unsubscribe?.()
     for (const off of unregister) if (typeof off === 'function') off()
     await Promise.allSettled([...jobs.values()].map(job => job.promise))

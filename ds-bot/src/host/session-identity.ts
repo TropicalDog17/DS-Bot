@@ -18,9 +18,18 @@ export function ownerOfSession(rt, sessionId) {
 }
 
 export function install(rt) {
+  const isClosedCardSession = (sessionId) => {
+    const past = rt.pastOwners.get(sessionId)
+    const bot = past?.botId === undefined ? undefined : rt.botOf(past.botId)
+    if (bot === undefined) return false
+    if ((bot.openParts ?? []).some(part => part?.card !== undefined && (part.segments ?? []).some(s => s.sessionId === sessionId))) return true
+    return (bot.closedCards ?? []).some(closed => closed?.sessionId === sessionId || (closed?.segments ?? []).some(s => s.sessionId === sessionId))
+  }
   const service = Object.freeze({
     ownerOfSession: sessionId => ownerOfSession(rt, sessionId),
     subscribe: listener => rt.onSessionIdentityChange(listener),
+    readOnly: () => rt.readOnly?.() !== undefined,
+    isCardSession: sessionId => ownerOfSession(rt, sessionId)?.cardId !== undefined || isClosedCardSession(sessionId),
   })
   rt.ownerOfSession = service.ownerOfSession
   if (typeof rt.ctx.provide !== 'function') return

@@ -792,7 +792,7 @@ export function install(rt) {
     let held = scoped.get(id)
     const self = owns ? rt.botOf(rt.selfOf(id)) : undefined
     const localBot = rt.isLocalAgentRef?.(self?.model ?? self?.appliedModel) === true
-    const routing = owns && !localBot && rt.isMain(self?.id)
+    const routing = owns && rt.isMain(self?.id)
     if (held !== undefined && (!wanted || held.agent !== agent || held.relay !== relayOnly || (held.tools === true && (held.local !== localBot || held.routing !== routing)))) {
       unscope(id)
       held = undefined
@@ -1018,7 +1018,7 @@ export function install(rt) {
   const hideBotUnusedTools = (agent) => {
     shareBotTools(agent)
     const id = agent?.session?.id
-    const shadows = rt.shadowShells?.(agent) ?? []
+    const shadows = rt.isMain(rt.selfOf(id)) ? [] : (rt.shadowShells?.(agent) ?? [])
     if (shadows.length > 0) {
       const held = scoped.get(id) ?? { relay: false, tools: false, restricted: false, filtered: false, disposers: [], unlisted: new Set() }
       held.agent = agent

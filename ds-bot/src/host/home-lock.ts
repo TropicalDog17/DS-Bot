@@ -19,7 +19,7 @@ process.once('exit', () => {
   }
 })
 
-export function homeLock(path, { staleMs = 60_000, beatMs = 15_000, host = hostname(), pid = process.pid, isAlive = pidAlive, now = Date.now } = {}) {
+export function homeLock(path, { staleMs = 60_000, beatMs = 15_000, host = hostname(), pid = process.pid, isAlive = pidAlive, now = Date.now, onLost }: any = {}) {
   const token = randomUUID()
   let timer
 
@@ -44,6 +44,7 @@ export function homeLock(path, { staleMs = 60_000, beatMs = 15_000, host = hostn
   const beat = () => {
     if (!owns()) {
       stop()
+      onLost?.(read())
       return
     }
     const time = new Date(now())

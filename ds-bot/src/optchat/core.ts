@@ -1,6 +1,6 @@
 // A JavaScript port of the design in TropMaid's Python OptChat (same node coordinates,
 // zoom addresses and free-node rule); written fresh, not copied.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, truncateSync, unlinkSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const KINDS = new Set(['user', 'talk', 'tool', 'echo', 'note', 'ai'])
@@ -59,7 +59,7 @@ function appendDurable(path, line) {
   }
 }
 
-function loadStream(dir, check, warn) {
+function loadStream(dir, check, warn, { readOnly = false } = {}) {
   const files = existsSync(dir) ? readdirSync(dir).filter(name => name.endsWith('.jsonl')).sort() : []
   const rows = []
   files.forEach((name, fileIndex) => {
@@ -73,8 +73,11 @@ function loadStream(dir, check, warn) {
       if (row !== undefined && check(row)) { rows.push(row); return }
       const torn = fileIndex === files.length - 1 && number === lines.length - 1 && !content.endsWith('\n')
       if (!torn) throw new Error(`optchat: corrupt record at ${path}:${number + 1}`)
-      warn(`optchat: torn final record kept and skipped: ${path}:${number + 1}`)
-      appendDurable(path, '\n')
+      warn(`optchat: torn final record skipped: ${path}:${number + 1}`)
+      if (!readOnly) {
+        const kept = number === 0 ? '' : `${lines.slice(0, number).join('\n')}\n`
+        truncateSync(path, Buffer.byteLength(kept, 'utf8'))
+      }
     })
   })
   return rows
@@ -89,12 +92,19 @@ function lock(dir) {
       const fd = openSync(path, 'wx', 0o600)
       writeSync(fd, String(process.pid))
       closeSync(fd)
-      return () => { try { unlinkSync(path) } catch {} }
+      return () => {
+        try {
+          if (readFileSync(path, 'utf8').trim() === String(process.pid)) unlinkSync(path)
+        } catch {}
+      }
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
-      const pid = Number(readFileSync(path, 'utf8'))
+      const raw = readFileSync(path, 'utf8').trim()
+      const pid = Number(raw)
       let alive = false
-      try { process.kill(pid, 0); alive = true } catch (probe) { alive = probe?.code === 'EPERM' }
+      if (raw !== '' && Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, 0); alive = true } catch (probe) { alive = probe?.code === 'EPERM' }
+      }
       if (alive && pid !== process.pid) throw new Error(`optchat: another writer (pid ${pid}) owns ${dir}`)
       if (alive) throw new Error(`optchat: ${dir} is already open in this process`)
       unlinkSync(path)
@@ -130,12 +140,12 @@ export class Namespace {
       }
     }
     try {
-      this.events = loadStream(join(dir, 'main'), validEvent, warn).sort((a, b) => a.i - b.i)
+      this.events = loadStream(join(dir, 'main'), validEvent, warn, { readOnly: this.readOnly }).sort((a, b) => a.i - b.i)
       if (this.events.some((event, index) => event.i !== index)) throw new Error('optchat: transcript IDs are duplicated, missing or out of order')
       this.keys = new Map()
       for (const event of this.events) if (event.metadata.key) this.keys.set(event.metadata.key, event.i)
       this.nodes = new Map()
-      for (const node of loadStream(join(dir, 'tree'), validNode, warn).sort((a, b) => a.l - b.l || a.i - b.i)) this.publish(node)
+      for (const node of loadStream(join(dir, 'tree'), validNode, warn, { readOnly: this.readOnly }).sort((a, b) => a.l - b.l || a.i - b.i)) this.publish(node)
     } catch (error) {
       this.unlock()
       throw error

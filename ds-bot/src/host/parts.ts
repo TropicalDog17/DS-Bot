@@ -112,9 +112,11 @@ export function install(rt) {
   const currentOf = owner => (owner.roomId === undefined ? (owner.next ?? rt.chatOf(owner.botId))
     : owner.botId === undefined ? rt.sessionOfRoom(rt.roomOf(owner.roomId))
       : rt.roomOf(owner.roomId)?.sessions?.[owner.botId])
+  const isClosedCard = (bot, sessionId) => (bot?.closedCards ?? []).some(closed => closed?.sessionId === sessionId || (closed?.segments ?? []).some(s => s.sessionId === sessionId))
   const threadTargetOf = (sessionId, owner) => {
     if (owner.roomId !== undefined || owner.botId === undefined) return currentOf(owner)
     const bot = rt.botOf(owner.botId)
+    if (isClosedCard(bot, sessionId)) return owner.next ?? threadCurrentOfPart(bot, sessionId)
     return owner.next ?? threadCurrentOfPart(bot, sessionId) ?? rt.chatOf(owner.botId)
   }
   const grown = (sessionId, tokens, lines) => tokens >= (partBase.get(sessionId) ?? 0) + lines.check / 4

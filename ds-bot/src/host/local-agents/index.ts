@@ -88,8 +88,13 @@ export function install(rt) {
     },
     presetFor: (sessionId) => {
       const bot = rt.botOf(rt.selfOf(sessionId))
+      if (bot !== undefined && rt.isMain(bot.id)) return 'read-only'
       const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId)
       return room?.permission ?? bot?.permission ?? 'workspace-write'
+    },
+    noNativeToolsFor: (sessionId) => {
+      const bot = rt.botOf(rt.selfOf(sessionId))
+      return bot !== undefined && rt.isMain(bot.id)
     },
     cwdFor: async (sessionId) => {
       try {

@@ -188,6 +188,7 @@ export function installTidy(rt, memory) {
     try { log = readFileSync(retiredPath, 'utf8') } catch {}
     if (retired.length > 0) steps.push(writeStep(retiredPath, `${log}${retired.map(row => JSON.stringify(row)).join('\n')}\n`))
     steps.push(writeStep(batchPath(job.scope, batch), JSON.stringify({ batch, scope: key, files: touched, retiredBefore: log })))
+    if (prior?.batch !== undefined && prior.batch !== batch) steps.push(removeStep(batchPath(job.scope, prior.batch)))
     steps.push(writeStep(statePath(job.scope), JSON.stringify(stamp)))
     await publish({ op: 'tidy', scope: key, steps, row: { op: 'tidy', scope: key, batch, ...counts, actor: job.keeper.id, actorName: job.keeper.name, auto: true } })
   }
@@ -226,6 +227,7 @@ export function installTidy(rt, memory) {
     running = true
     try {
       await rt.load()
+      if (rt.readOnly() !== undefined) return
       const job = jobs().find(due)
       if (job !== undefined) await tidy(job)
     } catch (error) {

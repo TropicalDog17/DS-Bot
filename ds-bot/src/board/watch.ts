@@ -31,7 +31,7 @@ export function pushFor(action, before, card, nameOf) {
   }
   if (action === 'complete' && card.status === 'review') {
     const prs = prsOf(card.links)
-    return pushText(card, who, prs.length === 0
+    return pushText(card, who, card.waitsMerge !== true || prs.length === 0
       ? `"${card.title}" is ready for review, move it to Done if you accept it: ${card.result ?? ''}`
       : `"${card.title}" is ready for review, merge ${prs.map(prName).join(', ')}: ${card.result ?? ''}`)
   }

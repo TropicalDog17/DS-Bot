@@ -57,7 +57,7 @@ export async function writeAtomic(file, text) {
   }
 }
 
-export function openBoardStore(file, { warn = (() => {}) as any, lock = homeLock(join(dirname(file), 'board.lock')) }: any = {}) {
+export function openBoardStore(file, { warn = (() => {}) as any, lock = homeLock(join(dirname(file), 'board.lock')), hostReadOnly = () => false }: any = {}) {
   mkdirSync(dirname(file), { recursive: true })
   let data = EMPTY()
   let seen = ''
@@ -81,9 +81,13 @@ export function openBoardStore(file, { warn = (() => {}) as any, lock = homeLock
     }
   }
   const writable = () => {
+    if (hostReadOnly() === true) {
+      lock.release?.()
+      return false
+    }
     try { return lock.claim() === undefined } catch (error) {
       warn('ds-bot-board: cannot lock %s: %s', file, error?.message ?? error)
-      return true
+      return false
     }
   }
   let queue = Promise.resolve()

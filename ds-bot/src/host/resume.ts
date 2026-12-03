@@ -266,10 +266,17 @@ export function install(rt) {
     await rt.dispatch.sendNotice({ toId: bot.id, ...ownPart, role: 'resume', resumed: true, text, ...(trigger?.work ? { work: trigger.work } : {}) })
   }
 
+  const closedCardOf = (bot, sessionId) => (bot?.closedCards ?? []).find(closed => closed?.sessionId === sessionId || (closed?.segments ?? []).some(s => s.sessionId === sessionId))?.card
   const sessionFor = (sessionId, args) => {
+    const bot = rt.botOf(args?.toId)
+    const cardId = args?.cardId ?? closedCardOf(bot, sessionId)
+    if (cardId !== undefined) {
+      const target = reach(bot, { cardId })
+      return target.where === 'card' ? target.sessionId : undefined
+    }
     if (rt.isBotSession(sessionId)) return sessionId
     const roomId = args?.roomId
-    const target = reach(rt.botOf(args?.toId), { roomId, room: roomId === undefined ? undefined : rt.roomOf(roomId) })
+    const target = reach(bot, { roomId, room: roomId === undefined ? undefined : rt.roomOf(roomId) })
     return roomId === undefined || target.where === 'group' ? target.sessionId : undefined
   }
 
@@ -421,6 +428,7 @@ export function install(rt) {
       else cut.push([sessionId, record])
     }
     firstTurn = undefined
+    rt.cardTurnEnded?.()
     for (const [sessionId, list] of Object.entries(dropped)) {
       if (!Array.isArray(list)) continue
       await resendQueued(sessionId, list).catch(error => rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error))
@@ -451,7 +459,6 @@ export function install(rt) {
       await rt.dispatch.sendNotice({ toId: botId, ...where, resumed: true, text: jobsText(list) })
         .catch(error => rt.warn('ds-bot: telling %s about its stopped jobs failed: %s', sessionId, error))
     }
-    rt.cardTurnEnded?.()
     await rt.settleRoomBatches?.()
   }
 

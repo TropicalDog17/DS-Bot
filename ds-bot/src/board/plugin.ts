@@ -53,7 +53,7 @@ export function commandOf(argumentsText) {
 
 export const boardFileOf = (config: any = {}, env = process.env) => config.file ?? join(dshHomeOf(env.DSH_HOME), 'bot-board', 'board.json')
 
-export function install(ctx, config: any, { identity, roster, notes, bridge, tools, connection, systemPrompt, store = openBoardStore(boardFileOf(config), { warn: (...args) => ctx.logger?.warn?.(...args) }), herdr = createHerdr({ binary: herdrBinary(config) }), prs = createPrs({ binary: ghBinary(config) }), now = Date.now }: any) {
+export function install(ctx, config: any, { identity, roster, notes, bridge, tools, connection, systemPrompt, store = openBoardStore(boardFileOf(config), { warn: (...args) => ctx.logger?.warn?.(...args), hostReadOnly: () => notes?.readOnly?.() === true }), herdr = createHerdr({ binary: herdrBinary(config) }), prs = createPrs({ binary: ghBinary(config) }), now = Date.now }: any) {
   const warn = (...args) => ctx.logger?.warn?.(...args)
   const board = createBoard({ roster, now })
   const live = createLive({ identity, now })
@@ -202,12 +202,21 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       const sessionId = exec?.agent?.id
       const named = typeof args.id === 'string' && args.id.trim() !== ''
       const call = owner.cardId !== undefined && !named && args.action !== 'open' ? { ...args, id: owner.cardId } : args
-      const unmerged = call.action === 'complete' ? await unmergedOf(board.prsFor(store.read().cards, call, owner.botId)) : []
+      const checkedPrs = call.action === 'complete' ? board.prsFor(store.read().cards, call, owner.botId) : []
+      const unmerged = call.action === 'complete' ? await unmergedOf(checkedPrs) : []
       const imOrigin = (call.action === 'open' || call.action === 'note') ? await notes.carryOrigin?.(sessionId) : undefined
       const files = call.action === 'complete' ? takePresented(typeof call.id === 'string' && call.id.trim() !== '' ? call.id.trim() : owner.cardId) : []
       const finish = call.action === 'complete' || call.action === 'cancel'
         || (call.action === 'update' && FINISHED_STATUS.has(call.status))
-      const result = await change(data => settleWaits(data, board.bot(data.cards, call.action, owner.botId, owner.roomId, call, { sessionId, unmerged, imOrigin, files }), { finish }))
+      const result = await change(data => {
+        let finalUnmerged = unmerged
+        if (call.action === 'complete') {
+          const currentPrs = board.prsFor(data.cards, call, owner.botId)
+          const unchecked = currentPrs.filter(url => !checkedPrs.includes(url))
+          if (unchecked.length > 0) finalUnmerged = [...unmerged, ...unchecked]
+        }
+        return settleWaits(data, board.bot(data.cards, call.action, owner.botId, owner.roomId, call, { sessionId, unmerged: finalUnmerged, imOrigin, files }), { finish })
+      })
       if (result.error !== undefined) return result.error
       const after = await run(result.card, result.effects)
       return [result.said, after?.said, board.line(result.card, owner.botId)].filter(Boolean).join('\n')
@@ -505,9 +514,11 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
       read: () => asksOf(store.read().cards),
       answer: answerAsk,
     }),
-    notes.onCardStatus?.(cardId => {
+    notes.onCardStatus?.((cardId, botId) => {
       const cards = store.read().cards
-      return Object.hasOwn(cards, cardId) ? isOpen(cards[cardId]) : undefined
+      if (!Object.hasOwn(cards, cardId)) return undefined
+      const card = cards[cardId]
+      return isOpen(card) && (botId === undefined || card.assignee === botId)
     }),
     notes.onCardInfo?.(cardId => {
       const cards = store.read().cards

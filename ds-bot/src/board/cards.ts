@@ -525,6 +525,9 @@ export function createBoard({ roster, now = Date.now }) {
         if (sameResult && !newLink) {
           if (unmerged.length === 0 && card.waitsMerge === true) {
             delete card.waitsMerge
+            delete card.mergeIssue
+            delete card.mergeMisses
+            delete card.toldOpener
             card.need = ACCEPT_NEED
             touch(card)
           }
@@ -548,6 +551,9 @@ export function createBoard({ roster, now = Date.now }) {
           reportOf(card, `is finished (${nameOf(self)}) and waits in Review until ${waitsFor}: ${result}`, self, sessionId, { files })))
       }
       delete card.waitsMerge
+      delete card.mergeIssue
+      delete card.mergeMisses
+      delete card.toldOpener
       delete card.pushedAt
       delete card.idle
       card.need = ACCEPT_NEED
@@ -612,10 +618,18 @@ export function createBoard({ roster, now = Date.now }) {
       const before = card.status
       const completed = card.completedBy !== undefined
       const rejected = before === 'review' && completed
-      const resumed = (before === 'done' || rejected) && status === 'active' && card.assignee !== USER && roster.bot(card.assignee) !== undefined
+      const fromFinished = before === 'done' || rejected
+      const wasReopened = card.reopened === true
+      const resumed = (fromFinished || wasReopened) && status === 'active' && card.assignee !== USER && roster.bot(card.assignee) !== undefined
       card.status = status
-      if (status === 'done') card.doneAt = now()
-      else delete card.doneAt
+      if (status === 'done') {
+        card.doneAt = now()
+        delete card.reopened
+      } else {
+        delete card.doneAt
+        if (fromFinished && status !== 'active') card.reopened = true
+        else if (status === 'active') delete card.reopened
+      }
       if (status !== 'review') delete card.completedBy
       dropNeed(card)
       dropMerge(card)
@@ -627,7 +641,7 @@ export function createBoard({ roster, now = Date.now }) {
           ...reportOf(card, 'was moved to Done by the user', undefined, undefined, { quiet: true }),
         ])
       }
-      return outcome(card, undefined, resumed ? [{ kind: 'start', payload: before === 'done' ? reopenOf(card) : rejectOf(card), fallback: true }] : [])
+      return outcome(card, undefined, resumed ? [{ kind: 'start', payload: before === 'done' || wasReopened ? reopenOf(card) : rejectOf(card), fallback: true }] : [])
     },
     reassign(cards, id, assignee) {
       const { card, error } = found(cards, id)

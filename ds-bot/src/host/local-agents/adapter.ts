@@ -282,7 +282,9 @@ export class LocalAgentAdapter extends LlmAdapter {
   stopTurn(live, reason) {
     live.state = 'idle'
     live.queue.length = 0
+    live.abortedAt = (live.abortedAt ?? 0) + 1
     const stopped = live.engineSession === undefined ? undefined : live.engine.cancel?.(live.engineSession)
+    live.stopping = Promise.resolve(stopped).catch(() => {})
     live.mcp?.failAll(new Error(reason))
     for (const pending of live.pending.values()) pending.resolve({ text: reason, isError: true })
     live.pending.clear()
@@ -343,6 +345,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     const sessionId = options.sessionId
     if (sessionId === undefined) throw new (LlmError as any)('a local agent request needs a session', 'INVALID_REQUEST')
     const preset = this.deps.presetFor(sessionId)
+    const existing = this.live.get(sessionId)
+    if (existing?.maintainDone !== undefined) await existing.maintainDone.catch(() => {})
     const live = await this.liveFor(options, preset)
 
     const messages = options.messages ?? []
@@ -389,7 +393,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     const mode = cliMode(live.spec.kind, preset)
     const instructions = system === '' ? undefined : system
 
-    const freshCli = live.cliSessionId === undefined
+    let freshCli = live.cliSessionId === undefined
+    let resumeFellBack = false
     if (live.engineSession === undefined) {
       const openArgs = {
         cwd,
@@ -400,6 +405,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         model: options.model,
         defaultEffort: live.defaultEffort,
         effort: live.effort,
+        noNativeTools: this.deps.noNativeToolsFor?.(sessionId) === true,
         // Codex carries the team instructions as developer config on a new
         // thread; Claude gets them appended at spawn; ACP reads them in the
         // first prompt below.
@@ -408,6 +414,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       live.engineSession = await live.engine.open(sessionId, openArgs)
         .catch(error => { throw toLlmError(error, live) })
+      if (!freshCli && live.engineSession.resumed === false) {
+        resumeFellBack = true
+        freshCli = true
+        live.handed = undefined
+      }
       // A resumed CLI reports its id only with `system/init`: keep the saved one
       // in the meantime, or a resume that fails would erase it.
       const reportedId = live.engineSession.acpSessionId ?? live.engineSession.threadId ?? live.engineSession.cliSessionId
@@ -442,16 +453,17 @@ export class LocalAgentAdapter extends LlmAdapter {
 
     const supportsImages = live.spec.kind !== 'acp' || live.engine.supportsImages?.(live.engineSession) !== false
     const resolveImage = block => this.resolveImageBlock(block, { supportsImages, signal: options.signal })
-    let promptBlocks = fresh
+    const replayFresh = fresh || resumeFellBack
+    let promptBlocks = replayFresh
       ? await renderReplay(messages, live.spec.kind === 'claude' ? '' : system, resolveImage)
       : await renderDelta(contextText, remaining, resolveImage)
-    let sentInstructions = live.spec.kind !== 'acp' && freshCli && instructions !== undefined
-    if (instructions !== undefined && !freshCli && live.promptHash !== promptHash) {
-      const updated = `Updated team instructions (replace earlier ones):\n\n${instructions}`
+    let sentInstructions = live.spec.kind !== 'acp' && freshCli && !resumeFellBack && instructions !== undefined
+    if (instructions !== undefined && (resumeFellBack || (!freshCli && live.promptHash !== promptHash))) {
+      const updated = resumeFellBack ? instructions : `Updated team instructions (replace earlier ones):\n\n${instructions}`
       if (live.spec.kind === 'codex') {
         await live.engine.instruct?.(live.engineSession, updated)
         sentInstructions = true
-      } else if (promptBlocks.length > 0 || live.spec.kind === 'acp' || live.spec.kind === 'claude') {
+      } else if (!resumeFellBack && (promptBlocks.length > 0 || live.spec.kind === 'acp' || live.spec.kind === 'claude')) {
         promptBlocks = mergeTextBlocks([{ type: 'text', text: updated }, ...promptBlocks])
         sentInstructions = true
       }
@@ -535,7 +547,12 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Codex resolves on acceptance; ACP resolves only when the entire turn ends.
-  startTurn(live, input, signal, effort) {
+  async startTurn(live, input, signal, effort) {
+    if (live.stopping !== undefined) {
+      await live.stopping
+      live.stopping = undefined
+      live.events.length = 0
+    }
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     live.state = 'running'
     live.turnTag = undefined
@@ -543,10 +560,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       const started = Promise.resolve(live.engine.prompt(live.engineSession, blocks, { signal, effort }))
         .then((turnId) => { if (live.spec.kind === 'codex' && turnId !== undefined) live.turnTag = turnId })
         .catch(error => live.push({ type: 'error', error }))
-      return live.spec.kind === 'acp' ? Promise.resolve() : started
+      return live.spec.kind === 'acp' ? undefined : await started
     } catch (error) {
       live.push({ type: 'error', error })
-      return Promise.resolve()
     }
   }
 
@@ -737,7 +753,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       await this.openFor(live, sessionId)
       opened = true
     }
-    if (live.state !== 'idle' || live.pending.size > 0) throw new (LlmError as any)('the local agent is in the middle of a turn', 'LOCAL_AGENT_BUSY')
+    if (live.state !== 'idle' || live.pending.size > 0 || live.maintainDone !== undefined) throw new (LlmError as any)('the local agent is in the middle of a turn', 'LOCAL_AGENT_BUSY')
+    let releaseMaintain
+    live.maintainDone = new Promise(resolve => { releaseMaintain = resolve })
     live.events.length = 0
     try {
       signal?.throwIfAborted()
@@ -747,6 +765,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.events.length = 0
       live.mute = true
       if (opened) await this.closeLive(live, { idle: true })
+      live.maintainDone = undefined
+      releaseMaintain?.()
     }
   }
 

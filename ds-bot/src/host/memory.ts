@@ -163,13 +163,6 @@ export function install(rt) {
     }
   }
 
-  function journalled(text, id) {
-    return text.split('\n').some(line => {
-      if (!line.includes(id)) return false
-      try { return JSON.parse(line)?.id === id } catch { return false }
-    })
-  }
-
   const whole = (line) => {
     try {
       const value = JSON.parse(line)
@@ -179,15 +172,31 @@ export function install(rt) {
     }
   }
 
+  const journalSeen = new Map<string, Set<string>>()
   async function journalRow(row) {
     const { path, torn } = journalFor(row.scope, row.op)
-    const text = readJournal(path)
-    if (journalled(text, row.id)) return false
-    const cut = text.lastIndexOf('\n') + 1
-    const half = text.slice(cut)
+    let seen = journalSeen.get(path)
+    let text
+    if (seen === undefined) {
+      text = readJournal(path)
+      seen = new Set()
+      for (const line of text.split('\n')) {
+        if (line.trim() === '') continue
+        try { const id = JSON.parse(line)?.id; if (typeof id === 'string') seen.add(id) } catch {}
+      }
+      journalSeen.set(path, seen)
+    }
+    if (seen.has(row.id)) return false
     const line = JSON.stringify(row)
     mkdirSync(dirname(path), { recursive: true })
     rememberRow(row)
+    seen.add(row.id)
+    if (text === undefined) {
+      await appendFile(path, `${line}\n`, 'utf8')
+      return true
+    }
+    const cut = text.lastIndexOf('\n') + 1
+    const half = text.slice(cut)
     if (half === '') {
       await appendFile(path, `${line}\n`, 'utf8')
       return true
@@ -698,6 +707,7 @@ export function install(rt) {
     if (sessionId === undefined) return
     frozen.delete(sessionId)
     seenTimes.delete(sessionId)
+    if (rt.readOnly?.() !== undefined) return
     try { unlinkSync(snapshotPath(sessionId)) } catch {}
     try { unlinkSync(seenPath(sessionId)) } catch {}
   }

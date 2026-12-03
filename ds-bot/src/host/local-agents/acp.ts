@@ -369,6 +369,7 @@ export class AcpEngine {
       session.effort = currentEffort !== undefined && currentEffort !== session.defaultEffort ? currentEffort : undefined
       this.setSessionEffort(session.acpSessionId, session.effort)
     }
+    session.resumed = loaded
     return session
   }
 

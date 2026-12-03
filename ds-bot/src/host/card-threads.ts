@@ -55,6 +55,8 @@ export function createCardThreads({ rt, threads = threadStore, freshRoute, selec
     if (closed !== undefined) index.archiveChat(closed.sessionId, bot.id)
     await rt.save()
     if (closed !== undefined) {
+      rt.renewMemory?.(closed.sessionId)
+      for (const seg of closed.segments ?? []) rt.renewMemory?.(seg.sessionId)
       await rt.ctx.workspaceRegistry.archiveSession(closed.sessionId, { stopActivity: false })
         .catch(error => rt.warn('ds-bot: closed card thread of %s not archived: %s', bot.name, error))
     }

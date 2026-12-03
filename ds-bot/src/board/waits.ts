@@ -146,6 +146,11 @@ export function createPaneWaits({ store, herdr, notes, now = Date.now, identity,
       const { cardId } = owner
       const result = await store.change((data) => {
         if (data.owned?.[pane]?.closed !== undefined) return { error: `herdr has no pane ${pane}.` }
+        if (cardId !== undefined) {
+          const card = data.cards?.[cardId]
+          if (card === undefined || !isOpen(card) || (card.status === 'review' && card.completedBy !== undefined)) return { error: 'This card is already finished.' }
+          if (card.assignee !== undefined && card.assignee !== owner.botId) return { error: 'This card is no longer assigned to you.' }
+        }
         const added = addWait(data.waits ??= {}, { pane, until: args.until, botId: owner.botId, roomId: owner.roomId, cardId, note: args.note, id: `w_${randomUUID().slice(0, 8)}`, at: now() })
         if (added.error === undefined && cardId !== undefined) board.panes(data.cards, cardId, [pane])
         return added
@@ -167,8 +172,14 @@ export function createPaneWaits({ store, herdr, notes, now = Date.now, identity,
     return {}
   })
   const removeWait = id => changeWait(id, (_wait, data) => dropWait(data, id))
-  const orphan = wait => roster.bot(wait.botId) === undefined
-    || (wait.cardId !== undefined && !isOpen(store.read().cards?.[wait.cardId]))
+  const orphan = (wait) => {
+    if (roster.bot(wait.botId) === undefined) return true
+    if (wait.cardId === undefined) return false
+    const card = store.read().cards?.[wait.cardId]
+    if (!isOpen(card)) return true
+    if (card.assignee !== undefined && card.assignee !== wait.botId) return true
+    return card.status === 'review' && card.completedBy !== undefined
+  }
   async function poll() {
     if (disposed || polling || store.readOnly()) return []
     polling = true

@@ -55,7 +55,7 @@ export function install(rt) {
     const wanted = params?.state !== null && typeof params?.state === 'object' && !Array.isArray(params.state) ? params.state : undefined
     const before = rt.state.revision
     const result = await serve(endpoint, params?.payload ?? null, signal)
-    if (wanted === undefined || result?.ok !== true || rt.state.revision === before) return result
+    if (wanted === undefined || result?.ok !== true || (rt.state.revision === before && !endpoint.startsWith('learning-'))) return result
     const state = await serve('state', wanted, signal).then(answer => (answer?.ok === true ? answer.value : undefined), () => undefined)
     return state === undefined ? result : { ...result, state }
   }
@@ -157,8 +157,15 @@ export function install(rt) {
   rt.phoneServe = (handle) => {
     serve = handle
     rt.ctx.effect(() => {
+      const offSync = rt.onStoreSync?.(() => {
+        data = undefined
+        reconcile()
+      })
       void rt.load().then(reconcile, () => {})
-      return () => stop()
+      return () => {
+        offSync?.()
+        stop()
+      }
     }, 'ds-bot: phone link')
   }
 }

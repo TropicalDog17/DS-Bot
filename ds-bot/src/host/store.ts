@@ -59,7 +59,9 @@ export function install(rt) {
       return ''
     }
   }
-  const lock = homeLock(join(home, 'state.lock'))
+  const lock = homeLock(join(home, 'state.lock'), {
+    onLost: (next) => { holder = next ?? {} },
+  })
   const claimLock = () => {
     if (lockBroken) return
     try {
@@ -97,6 +99,10 @@ export function install(rt) {
     try {
       parsed = JSON.parse(contents)
     } catch (error) {
+      if (holder !== undefined) {
+        stuck = error?.code ?? error?.message ?? String(error)
+        return undefined
+      }
       const backup = `${statePath}.broken-${Date.now()}`
       try {
         copyFileSync(statePath, backup)

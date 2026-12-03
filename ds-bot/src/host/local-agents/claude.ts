@@ -18,14 +18,14 @@ export class ClaudeEngine {
     this.sessions = new Map()
   }
 
-  open(dshSessionId, { cwd, resumeId, system, mode, mcp, model, effort, ephemeral }: Record<string, any>) {
+  open(dshSessionId, { cwd, resumeId, system, mode, mcp, model, effort, ephemeral, noNativeTools }: Record<string, any>) {
     let session = this.sessions.get(dshSessionId)
     if (session !== undefined && session.dead) session = undefined
     if (session === undefined) {
       session = new ClaudeSession(this, dshSessionId)
       this.sessions.set(dshSessionId, session)
     }
-    return session.start({ cwd, resumeId, system, mode, mcp, model, effort, ephemeral })
+    return session.start({ cwd, resumeId, system, mode, mcp, model, effort, ephemeral, noNativeTools })
   }
 
   prompt(session, blocks) {
@@ -36,8 +36,8 @@ export class ClaudeEngine {
     return session.running === true
   }
 
-  steer(session, text) {
-    return session.prompt([{ type: 'text', text }])
+  steer(session, input) {
+    return session.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }])
   }
 
   cancel(session) {
@@ -101,7 +101,7 @@ class ClaudeSession {
     try { this.child?.stdin.write(`${JSON.stringify(message)}\n`) } catch { this.dead = true }
   }
 
-  async start({ cwd, resumeId, system, mode, mcp, model, effort, ephemeral }: Record<string, any>) {
+  async start({ cwd, resumeId, system, mode, mcp, model, effort, ephemeral, noNativeTools }: Record<string, any>) {
     if (this.child !== undefined) return this
     const bin = findEngineExecutable(this.engine.engine, name => this.engine.findExecutable(name))
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.engine.name} is not installed`), { code: 'NO_ADAPTER' })
@@ -116,6 +116,8 @@ class ClaudeSession {
     if (mappedEffort !== undefined) args.push('--effort', mappedEffort)
     if (ephemeral === true) {
       args.push('--no-session-persistence', '--strict-mcp-config', '--tools', '')
+    } else if (noNativeTools === true) {
+      args.push('--tools', '')
     }
     // Print mode has no one to ask: without a prompt tool a call that needs
     // permission is refused outright. `stdio` sends it here as a

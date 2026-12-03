@@ -264,7 +264,7 @@ export function installReview(rt, memory) {
     const more = fresh.count < batch.fresh.length
     let through = more ? read.at(-1).seq : batch.through
     let again = more
-    if (since === undefined && read.length > 0) {
+    if (since === undefined && read.length > 0 && rt.readOnly?.() === undefined) {
       cursorsNow()[key] = read[0].seq - 1
       await writeText(cursorsPath, JSON.stringify(cursors))
     }
@@ -301,7 +301,7 @@ export function installReview(rt, memory) {
       }
     }
     const now = cursorsNow()[key]
-    if (through !== undefined && (now === undefined || through > now)) {
+    if (through !== undefined && (now === undefined || through > now) && rt.readOnly?.() === undefined) {
       cursorsNow()[key] = through
       await writeText(cursorsPath, JSON.stringify(cursors))
     }

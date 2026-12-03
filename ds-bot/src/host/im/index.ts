@@ -523,7 +523,11 @@ export function install(rt) {
     const own = targetsOf(conn).filter(({ target }) => target?.botId === main)
     const forums = own.filter(({ chat }) => isForum(chat))
     if (forums.length === 0) {
-      return own.filter(({ chat }) => chat.kind === 'direct').map(({ chatKey, chat }) => ({ conn, chatKey, chat }))
+      if ((conn.paired ?? []).length === 0) return []
+      return own
+        .filter(({ chatKey, chat }) => chat.kind === 'direct'
+          && (chat.senderId !== undefined ? paired(conn, chat.senderId) : !(conn.unpairedChats ?? []).includes(chatKey)))
+        .map(({ chatKey, chat }) => ({ conn, chatKey, chat }))
     }
     const out = []
     for (const { chatKey, chat } of forums) out.push({ conn, chatKey: await cardTopic(conn, chatKey, cardId), chat })
@@ -1344,7 +1348,9 @@ ${card.title}` : ''}`)
         conn.paired = [...(conn.paired ?? []), { id: request.id, name: request.name, at: Date.now() }]
         conn.chats ??= {}
         const base = splitTopicKey(request.chatKey).base
-        conn.chats[base] ??= { kind: request.chatKind, title: request.name, at: Date.now() }
+        conn.chats[base] ??= { kind: request.chatKind, title: request.name, at: Date.now(), ...(request.chatKind === 'direct' ? { senderId: request.id } : {}) }
+        if (request.chatKind === 'direct') conn.chats[base].senderId = request.id
+        if (Array.isArray(conn.unpairedChats)) conn.unpairedChats = conn.unpairedChats.filter(key => key !== base)
         await rt.save()
         const chat = conn.chats[base]
         const target = resolveTarget(conn, chat)
@@ -1359,7 +1365,13 @@ ${card.title}` : ''}`)
     async 'im-unpair'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
-      conn.paired = (conn.paired ?? []).filter(entry => entry.id !== String(body.senderId ?? ''))
+      const senderId = String(body.senderId ?? '')
+      conn.paired = (conn.paired ?? []).filter(entry => entry.id !== senderId)
+      const dropped = new Set<string>(conn.unpairedChats ?? [])
+      for (const [chatKey, chat] of Object.entries(conn.chats ?? {}) as [string, any][]) {
+        if (chat.kind === 'direct' && (chat.senderId === senderId || chatKey === senderId)) dropped.add(chatKey)
+      }
+      if (dropped.size > 0) conn.unpairedChats = [...dropped]
       await rt.save()
       return true
     },
@@ -1559,8 +1571,10 @@ ${card.title}` : ''}`)
     const sendAt = (chatKey) => {
       const chat = { key: chatKey, kind: reply.chat.kind, title: reply.chat.title }
       const send = (job) => enqueue(reply.conn, chatKey, { chat, canSend: (reply as any).canSend, ...job })
-      const card = entry.cardId === undefined ? '' : `${rt.botOf(entry.botId)?.name ?? '?'} · ${cardLabel(entry.cardId)}`
-      const label = card === '' ? '' : `**${card}**: `
+      const botName = rt.botOf(entry.botId)?.name ?? '?'
+      const card = entry.cardId === undefined ? '' : `${botName} · ${cardLabel(entry.cardId)}`
+      const crossBot = card === '' && entry.botId !== undefined && bindingOf(reply.conn, reply.chatKey) !== `bot:${entry.botId}`
+      const label = card !== '' ? `**${card}**: ` : crossBot ? `**${botName}**: ` : ''
       if (entry.text) send({ text: label + entry.text })
       for (const item of entry.items ?? []) send({ text: label + (viewCardText({ title: item.title, view: item.view }) || item.title || '') })
       for (const file of entry.files ?? []) send({ file: { path: file.path, label, ...(card === '' ? {} : { caption: card }) } })
@@ -1587,6 +1601,14 @@ ${card.title}` : ''}`)
   })
 
   rt.onSaved(() => { void sync().catch(() => {}) })
+  const stopWatchingStoreSync = rt.onStoreSync?.(() => {
+    if (rt.readOnly() !== undefined) return
+    for (const [id, held] of [...runtimes]) {
+      if (runners.has(id)) continue
+      if (held.timer !== undefined) clearTimeout(held.timer)
+      runtimes.delete(id)
+    }
+  })
 
   const syncOrigins = () => {
     origin.prune()
@@ -1603,6 +1625,7 @@ ${card.title}` : ''}`)
       stopped = true
       clearInterval(interval)
       stopWatchingSessions?.()
+      stopWatchingStoreSync?.()
       stopWatchingCards()
       stopWatchingDelivery()
       origin.clear()
