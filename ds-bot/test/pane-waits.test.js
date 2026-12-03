@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ARM_MS, WAITS_PER_BOT, WAIT_MAX_MS, createPaneWaits } from '../src/board/waits.ts'
 
-function fixture({ wake, wakeAvailable = true, status, cardId } = {}) {
+function fixture({ wake, wakeAvailable = true, status, agentSeq, cardId, isClosing } = {}) {
   let data = { cards: { c_1: { id: 'c_1', status: 'active' } } }
   let clock = 0
   let readOnly = false
@@ -35,7 +35,9 @@ function fixture({ wake, wakeAvailable = true, status, cardId } = {}) {
         return status ? status(pane) : statuses.get(pane) ?? { status: 'working' }
       },
       async read(pane) { reads.push(pane); return { text: 'Tests passed.' } },
+      ...(agentSeq ? { agentSeq } : {}),
     },
+    ...(isClosing ? { isClosing } : {}),
     notes: wakeAvailable ? { async wake(message) { wakes.push(message); await wake?.(message) } } : {},
     every: () => () => {},
     warn: (...warning) => warnings.push(warning),
@@ -49,6 +51,8 @@ function fixture({ wake, wakeAvailable = true, status, cardId } = {}) {
     card: () => store.read().cards.c_1,
     setClock: value => { clock = value },
     setCardStatus: status => { data = { ...data, cards: { c_1: { ...data.cards.c_1, status } } } },
+    setCard: patch => { data = { ...data, cards: { c_1: { ...data.cards.c_1, ...patch } } } },
+    setOwned: owned => { data = { ...data, owned } },
     setReadOnly: value => { readOnly = value },
   }
 }
@@ -57,7 +61,7 @@ test('wait_pane adds, replaces and stops a wait and adds its pane to the card', 
   const h = fixture({ cardId: 'c_1' })
   assert.match(await h.tool({ pane: 'w1:p1', until: ['done'], note: ' Check CI ' }), /^Waiting for herdr pane w1:p1 to be done\./)
   const [first] = h.waits()
-  assert.deepEqual(first, { id: first.id, botId: 'writer', roomId: 'ops', cardId: 'c_1', pane: 'w1:p1', since: 0, until: ['done'], note: 'Check CI' })
+  assert.deepEqual(first, { id: first.id, botId: 'writer', roomId: 'ops', cardId: 'c_1', pane: 'w1:p1', since: 0, until: ['done'], note: 'Check CI', armed: true })
   assert.deepEqual(h.card().panes, [{ id: 'w1:p1', at: 0 }])
   assert.match(await h.tool({ pane: 'w1:p1', until: ['blocked'] }), /takes the place of your earlier wait/)
   const [replacement] = h.waits()
@@ -363,4 +367,121 @@ test('waiting for idle wakes when an agent settles to done after working, or sta
   const [stalledId] = h.storedWaits().map(wait => wait.id)
   assert.deepEqual(await h.poll(), [stalledId])
   assert.match(h.wakes[1].text, /^herdr pane w1:p2 is done\./)
+})
+
+test('wait_pane arms immediately when pane is already working, waking fast tasks on first poll', async () => {
+  const h = fixture()
+  h.statuses.set('w1:p1', { status: 'working', terminal: 'term-1' })
+  await h.tool({ pane: 'w1:p1', until: ['done', 'idle'] })
+  assert.equal(h.storedWaits()[0].armed, true)
+  assert.equal(h.storedWaits()[0].terminal, 'term-1')
+  h.setClock(5_000)
+  h.statuses.set('w1:p1', { status: 'idle', terminal: 'term-1' })
+  const [id] = h.storedWaits().map(wait => wait.id)
+  assert.deepEqual(await h.poll(), [id])
+  assert.match(h.wakes[0].text, /^herdr pane w1:p1 is idle\./)
+  assert.deepEqual(h.storedWaits(), [])
+})
+
+test('unknown status does not arm a wait and clears noAgentSince once an agent boots', async () => {
+  const h = fixture()
+  h.statuses.set('w1:p1', { status: 'unknown' })
+  await h.tool({ pane: 'w1:p1', until: ['idle', 'done'] })
+  assert.equal(h.storedWaits()[0].armed, undefined)
+  assert.equal(h.storedWaits()[0].noAgentSince, 0)
+
+  h.setClock(10_000)
+  h.statuses.set('w1:p1', { status: 'idle' })
+  assert.deepEqual(await h.poll(), [])
+  assert.equal(h.storedWaits()[0].armed, undefined)
+  assert.equal(h.storedWaits()[0].noAgentSince, undefined)
+
+  h.setClock(20_000)
+  h.statuses.set('w1:p1', { status: 'working' })
+  assert.deepEqual(await h.poll(), [])
+  assert.equal(h.storedWaits()[0].armed, true)
+
+  h.setClock(25_000)
+  h.statuses.set('w1:p1', { status: 'done' })
+  const [id] = h.storedWaits().map(wait => wait.id)
+  assert.deepEqual(await h.poll(), [id])
+  assert.match(h.wakes[0].text, /^herdr pane w1:p1 is done\./)
+})
+
+test('agentSeq wakes fast tasks that finish between polls without waiting ARM_MS', async () => {
+  let currentSeq = 40
+  const h = fixture({ agentSeq: async () => currentSeq })
+  h.statuses.set('w1:p1', { status: 'idle' })
+  await h.tool({ pane: 'w1:p1', until: ['idle', 'done'] })
+  assert.equal(h.storedWaits()[0].armed, undefined)
+  assert.equal(h.storedWaits()[0].seq, 40)
+
+  h.setClock(15_000)
+  assert.deepEqual(await h.poll(), [])
+
+  currentSeq = 42
+  h.setClock(30_000)
+  const [id] = h.storedWaits().map(wait => wait.id)
+  assert.deepEqual(await h.poll(), [id])
+  assert.match(h.wakes[0].text, /^herdr pane w1:p1 is idle\./)
+})
+
+test('reused pane ids with a new terminal are allowed for wait_pane and detect terminal swap as gone', async () => {
+  const h = fixture({ cardId: 'c_1' })
+  h.setOwned({
+    'w1:p2': { pane: 'w1:p2', botId: 'writer', cardId: 'c_old', sessionId: 'old', at: 10, terminal: 'term-old', closed: { text: 'old', at: 20 } },
+  })
+  h.statuses.set('w1:p2', { status: 'working', terminal: 'term-old' })
+  assert.equal(await h.tool({ pane: 'w1:p2' }), 'herdr has no pane w1:p2.')
+
+  h.statuses.set('w1:p2', { status: 'working', terminal: 'term-new' })
+  assert.match(await h.tool({ pane: 'w1:p2' }), /^Waiting for herdr pane w1:p2/)
+
+  h.statuses.set('w1:p2', { status: 'idle', terminal: 'term-third' })
+  const [id] = h.storedWaits().map(wait => wait.id)
+  assert.deepEqual(await h.poll(), [id])
+  assert.deepEqual(h.reads, [])
+  assert.match(h.wakes[0].text, /^herdr pane w1:p2 is gone/)
+})
+
+test('wait_pane resolves agent names to canonical pane ids for waiting and stopping', async () => {
+  const h = fixture({ cardId: 'c_1' })
+  h.statuses.set('review-spending', { pane: 'w3B:p3', status: 'working', terminal: 'term-a' })
+  assert.match(await h.tool({ pane: 'review-spending' }), /^Waiting for herdr pane w3B:p3/)
+  assert.equal(h.storedWaits()[0].pane, 'w3B:p3')
+  assert.deepEqual(h.card().panes, [{ id: 'w3B:p3', at: 0 }])
+  assert.equal(await h.tool({ pane: 'review-spending', stop: true }), 'Stopped waiting on w3B:p3.')
+  assert.deepEqual(h.storedWaits(), [])
+})
+
+test('poll logs herdr status errors once per distinct failure and clears after recovery', async () => {
+  const h = fixture()
+  await h.tool({ pane: 'w1:p1' })
+  h.statuses.set('w1:p1', { error: 'daemon offline' })
+  assert.deepEqual(await h.poll(), [])
+  assert.deepEqual(await h.poll(), [])
+  assert.equal(h.warnings.length, 1)
+  assert.equal(h.warnings[0].at(-1), 'daemon offline')
+
+  h.statuses.set('w1:p1', { status: 'working' })
+  assert.deepEqual(await h.poll(), [])
+  h.statuses.set('w1:p1', { error: 'daemon offline' })
+  assert.deepEqual(await h.poll(), [])
+  assert.equal(h.warnings.length, 2)
+})
+
+test('wait_pane refuses completed or reassigned cards and poll drops stale card waits', async () => {
+  const h = fixture({ cardId: 'c_1' })
+  h.setCard({ status: 'review', completedBy: 'writer' })
+  assert.equal(await h.tool({ pane: 'w1:p1' }), 'This card is already finished.')
+
+  h.setCard({ status: 'active', completedBy: undefined, assignee: 'coder' })
+  assert.equal(await h.tool({ pane: 'w1:p1' }), 'This card is no longer assigned to you.')
+
+  h.setCard({ status: 'active', assignee: 'writer' })
+  await h.tool({ pane: 'w1:p1' })
+  h.setCard({ status: 'review', completedBy: 'writer' })
+  assert.deepEqual(await h.poll(), [])
+  assert.deepEqual(h.storedWaits(), [])
+  assert.deepEqual(h.wakes, [])
 })

@@ -47,13 +47,16 @@ const parsed = (text) => {
   try { return JSON.parse(text) } catch { return undefined }
 }
 
+const safeArg = String.raw`(?:[^\s;&|<>()$\x60'"\\]|'[^'\r\n]*'|"[^"\r\n$\x60\\]*")+`
+const cdPrefix = new RegExp(String.raw`^cd[ \t]+${safeArg}[ \t]*&&[ \t]*`)
 const herdrPath = String.raw`(?:[\w./~-]+/)?herdr`
 const herdrAlias = new RegExp(String.raw`^([A-Za-z_]\w*)=${herdrPath}[ \t]*;[ \t]*\$(?:\1|\{\1\})(?=[ \t])`)
-const createCommand = new RegExp(String.raw`^${herdrPath}[ \t]+(tab[ \t]+create|workspace[ \t]+create|pane[ \t]+split)(?:[ \t]+(?:[^\s;&|<>()$\x60'"\\]|'[^'\r\n]*'|"[^"\r\n$\x60\\]*")+)*$`)
-const isPaneId = target => typeof target === 'string' && EXACT_PANE_ID.test(target)
+const createCommand = new RegExp(String.raw`^${herdrPath}[ \t]+(tab[ \t]+create|workspace[ \t]+create|pane[ \t]+split)(?:[ \t]+${safeArg})*$`)
+export const isPaneId = target => typeof target === 'string' && EXACT_PANE_ID.test(target)
 
 export function paneCreation(command: string) {
-  const match = createCommand.exec(command.trim().replace(herdrAlias, 'herdr'))
+  const normalized = command.trim().replace(cdPrefix, '').replace(herdrAlias, 'herdr')
+  const match = createCommand.exec(normalized)
   return match?.[1].replace(/[ \t]+/, ' ')
 }
 
@@ -87,6 +90,15 @@ export function createHerdr({ binary = 'herdr', exec = run }: any = {}) {
     if (got.missing || !got.ok) return cliError(got, 'herdr could not get the pane.')
     return { pane: parsed(got.stdout)?.result?.pane }
   }
+  async function getAgent(target) {
+    const got = await exec(binary, ['agent', 'get', target])
+    if (got.missing || !got.ok) return cliError(got, 'herdr could not get the agent.')
+    return { agent: parsed(got.stdout)?.result?.agent }
+  }
+  const seqOf = (agent) => {
+    const seq = agent?.state_change_seq ?? agent?.completion_seq
+    return typeof seq === 'number' && Number.isFinite(seq) ? seq : undefined
+  }
   return {
     async read(target) {
       const pane = paneTarget(target)
@@ -104,10 +116,35 @@ export function createHerdr({ binary = 'herdr', exec = run }: any = {}) {
     async status(target) {
       const pane = paneTarget(target)
       if (pane === undefined) return { error: 'Not a pane.' }
+      if (!isPaneId(pane)) {
+        const got = await getAgent(pane)
+        if ('error' in got) return got
+        const resolved = got.agent?.pane_id
+        if (!isPaneId(resolved)) return { error: 'herdr did not return a pane id.' }
+        const status = got.agent?.agent_status
+        const terminal = got.agent?.terminal_id
+        const seq = seqOf(got.agent)
+        return {
+          pane: resolved,
+          ...(typeof status === 'string' ? { status } : {}),
+          ...(typeof terminal === 'string' && terminal !== '' ? { terminal } : {}),
+          ...(seq === undefined ? {} : { seq }),
+        }
+      }
       const got = await get(pane)
       if ('error' in got) return got
       const status = got.pane?.agent_status
-      return typeof status === 'string' ? { status } : {}
+      const terminal = got.pane?.terminal_id
+      return {
+        ...(typeof status === 'string' ? { status } : {}),
+        ...(typeof terminal === 'string' && terminal !== '' ? { terminal } : {}),
+      }
+    },
+    async agentSeq(target) {
+      if (!isPaneId(target)) return undefined
+      const got = await getAgent(target)
+      if ('error' in got) return undefined
+      return seqOf(got.agent)
     },
     async info(target) {
       if (!isPaneId(target)) return { error: 'Not a pane.' }

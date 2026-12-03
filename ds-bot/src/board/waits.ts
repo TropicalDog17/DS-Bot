@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { defineTool } from '../host/tool-schema.ts'
 import { createBoard, paneTarget } from './cards.ts'
 import { isOpen, oneLine } from './card-fields.ts'
+import { isPaneId } from './herdr.ts'
 import { every as schedule } from './poller.ts'
 
 export const WAIT_STATES = ['idle', 'done', 'blocked']
@@ -35,7 +36,7 @@ export function dropWaits(data, predicate) {
   return dropped
 }
 
-export function addWait(waits: Record<string, any>, { pane, until, botId, roomId, cardId, note, id, at }: any) {
+export function addWait(waits: Record<string, any>, { pane, until, botId, roomId, cardId, note, id, at, armed, noAgentSince, terminal, seq }: any) {
   const wanted = Array.isArray(until) && until.length > 0 ? [...new Set(until)] : WAIT_STATES
   const unknown = wanted.find(state => !WAIT_STATES.includes(state))
   if (unknown !== undefined) return { error: `until is one or more of ${WAIT_STATES.join(', ')}.` }
@@ -50,6 +51,10 @@ export function addWait(waits: Record<string, any>, { pane, until, botId, roomId
     ...(roomId === undefined ? {} : { roomId }),
     ...(cardId === undefined ? {} : { cardId }),
     ...(text === '' ? {} : { note: text }),
+    ...(armed === true ? { armed: true } : {}),
+    ...(typeof noAgentSince === 'number' ? { noAgentSince } : {}),
+    ...(typeof terminal === 'string' && terminal !== '' ? { terminal } : {}),
+    ...(typeof seq === 'number' ? { seq } : {}),
   }
   waits[id] = wait
   return { wait, replaced: earlier !== undefined }
@@ -65,14 +70,21 @@ const matchesUntil = (until, status) =>
 // started) and left a shell, so after ARM_MS in that state the Bot is woken as well.
 export function check(wait, seen, at): any {
   if (seen?.gone === true) return { kind: 'gone' }
+  if (typeof wait.terminal === 'string' && wait.terminal !== '' && typeof seen?.terminal === 'string' && seen.terminal !== '' && seen.terminal !== wait.terminal) {
+    return { kind: 'gone' }
+  }
   if (at - wait.since >= WAIT_MAX_MS) return { kind: 'expired', ...(seen?.status ? { status: seen.status } : {}) }
   const status = seen?.status
   if (typeof status !== 'string') return undefined
-  if (matchesUntil(wait.until, status)) return wait.armed === true || at - wait.since >= ARM_MS ? { kind: 'match', status } : undefined
+  if (matchesUntil(wait.until, status)) {
+    const seqAdvanced = typeof wait.seq === 'number' && typeof seen?.seq === 'number' && seen.seq > wait.seq
+    if (wait.armed === true || seqAdvanced || at - wait.since >= ARM_MS) return { kind: 'match', status }
+    return wait.noAgentSince !== undefined ? { noAgentSince: null } : undefined
+  }
   const bare = status === NO_AGENT
   if (bare && wait.noAgentSince !== undefined && at - wait.noAgentSince >= ARM_MS) return { kind: 'left' }
   const marks = {
-    ...(wait.armed === true ? {} : { armed: true }),
+    ...(!bare && wait.armed !== true ? { armed: true } : {}),
     ...(bare && wait.noAgentSince === undefined ? { noAgentSince: at } : {}),
     ...(!bare && wait.noAgentSince !== undefined ? { noAgentSince: null } : {}),
   }
@@ -105,8 +117,9 @@ export function wakeText(wait, outcome, shown) {
 
 export const waitingText = wait => `Waiting for herdr pane ${wait.pane} to be ${states(wait.until)}. When it gets there you are woken here with what it shows, also after a restart. End your turn now; do not wait for it with herdr agent wait, --wait or a background job.`
 
-export function createPaneWaits({ store, herdr, notes, now = Date.now, identity, roster, every = schedule, warn = console.warn }: any) {
+export function createPaneWaits({ store, herdr, notes, now = Date.now, identity, roster, every = schedule, warn = console.warn, isClosing = () => false }: any) {
   const board = createBoard({ roster, now })
+  const statusWarned = new Map<string, string>()
   const tool = defineTool({
     name: 'wait_pane',
     description: 'Wait for the agent in a herdr pane to finish, stop or need input, without holding your turn. Call it once you handed the work to the pane, then end your turn: when the pane gets to one of the states you name, you are woken in this conversation with what it shows. The wait is kept by DS Bot, so a restart or a new part of your chat does not lose it. stop: true ends your wait on that pane.',
@@ -128,31 +141,64 @@ export function createPaneWaits({ store, herdr, notes, now = Date.now, identity,
       if (store.readOnly()) return 'The board is read-only in this dsh, so a wait cannot be kept here.'
       if (args.release === true || args.stop === true) {
         const release = args.release === true
+        let targetPane = pane
+        if (!isPaneId(pane)) {
+          const resolved = await herdr.status(pane)
+          if (typeof resolved?.pane === 'string' && resolved.pane !== '') targetPane = resolved.pane
+        }
         const stopped = await store.change((data) => {
-          const wait = Object.values<any>(data.waits ?? {}).find(entry => entry.botId === owner.botId && entry.pane === pane)
+          const wait = Object.values<any>(data.waits ?? {}).find(entry => entry.botId === owner.botId && (entry.pane === targetPane || entry.pane === pane))
           if (release) {
-            const owned = data.owned?.[pane]
-            if (owned?.botId !== owner.botId) return { error: `DS Bot did not see you create herdr pane ${pane}, so it does not close it.` }
+            const owned = data.owned?.[targetPane]
+            if (owned?.botId !== owner.botId) return { error: `DS Bot did not see you create herdr pane ${targetPane}, so it does not close it.` }
             owned.released = true
-          } else if (wait === undefined) return { error: `You do not wait on ${pane}.` }
-          if (wait !== undefined) dropWait(data, wait.id)
+          } else if (wait === undefined) return { error: `You do not wait on ${targetPane}.` }
+          if (wait !== undefined) {
+            statusWarned.delete(wait.id)
+            dropWait(data, wait.id)
+          }
           return {}
         })
-        return stopped.error ?? (release ? `Released herdr pane ${pane}.` : `Stopped waiting on ${pane}.`)
+        return stopped.error ?? (release ? `Released herdr pane ${targetPane}.` : `Stopped waiting on ${targetPane}.`)
       }
       const seen = await herdr.status(pane)
       if (seen.gone === true) return `herdr has no pane ${pane}.`
       if (seen.error !== undefined && seen.status === undefined && /not installed/.test(seen.error)) return seen.error
+      const targetPane = typeof seen.pane === 'string' && seen.pane !== '' ? seen.pane : pane
+      if (isClosing(targetPane)) return `herdr has no pane ${targetPane}.`
+      const wanted = Array.isArray(args.until) && args.until.length > 0 ? [...new Set(args.until)] : WAIT_STATES
+      const initialStatus = typeof seen.status === 'string' ? seen.status : undefined
+      const initialArmed = initialStatus !== undefined && initialStatus !== NO_AGENT && !matchesUntil(wanted, initialStatus)
+      const initialNoAgent = initialStatus === NO_AGENT
+      const needsSeq = !initialArmed && initialStatus !== undefined && matchesUntil(wanted, initialStatus)
+      const seq = typeof seen.seq === 'number'
+        ? seen.seq
+        : (needsSeq && typeof herdr.agentSeq === 'function' ? await herdr.agentSeq(targetPane) : undefined)
       const { cardId } = owner
+      const at = now()
       const result = await store.change((data) => {
-        if (data.owned?.[pane]?.closed !== undefined) return { error: `herdr has no pane ${pane}.` }
+        const owned = data.owned?.[targetPane]
+        const closedSame = owned?.closed !== undefined
+          && (seen.terminal === undefined || owned.terminal === undefined || owned.terminal === seen.terminal)
+        if (closedSame || isClosing(targetPane)) return { error: `herdr has no pane ${targetPane}.` }
         if (cardId !== undefined) {
           const card = data.cards?.[cardId]
-          if (card === undefined || !isOpen(card) || (card.status === 'review' && card.completedBy !== undefined)) return { error: 'This card is already finished.' }
-          if (card.assignee !== undefined && card.assignee !== owner.botId) return { error: 'This card is no longer assigned to you.' }
+          if (card === undefined || !isOpen(card) || (card.status === 'review' && card.completedBy !== undefined)) {
+            return { error: 'This card is already finished.' }
+          }
+          if (card.assignee !== undefined && card.assignee !== owner.botId) {
+            return { error: 'This card is no longer assigned to you.' }
+          }
         }
-        const added = addWait(data.waits ??= {}, { pane, until: args.until, botId: owner.botId, roomId: owner.roomId, cardId, note: args.note, id: `w_${randomUUID().slice(0, 8)}`, at: now() })
-        if (added.error === undefined && cardId !== undefined) board.panes(data.cards, cardId, [pane])
+        const added = addWait(data.waits ??= {}, {
+          pane: targetPane, until: args.until, botId: owner.botId, roomId: owner.roomId, cardId, note: args.note,
+          id: `w_${randomUUID().slice(0, 8)}`, at,
+          ...(initialArmed ? { armed: true } : {}),
+          ...(initialNoAgent ? { noAgentSince: at } : {}),
+          ...(typeof seen.terminal === 'string' && seen.terminal !== '' ? { terminal: seen.terminal } : {}),
+          ...(typeof seq === 'number' ? { seq } : {}),
+        })
+        if (added.error === undefined && cardId !== undefined) board.panes(data.cards, cardId, [targetPane])
         return added
       })
       if (result.error !== undefined) return result.error
@@ -171,7 +217,10 @@ export function createPaneWaits({ store, herdr, notes, now = Date.now, identity,
     change(wait, data)
     return {}
   })
-  const removeWait = id => changeWait(id, (_wait, data) => dropWait(data, id))
+  const removeWait = id => {
+    statusWarned.delete(id)
+    return changeWait(id, (_wait, data) => dropWait(data, id))
+  }
   const orphan = (wait) => {
     if (roster.bot(wait.botId) === undefined) return true
     if (wait.cardId === undefined) return false
@@ -188,7 +237,27 @@ export function createPaneWaits({ store, herdr, notes, now = Date.now, identity,
       await roster.ready()
       for (const wait of Object.values<any>(store.read().waits ?? {})) {
         if (disposed) break
-        const outcome: any = orphan(wait) ? { kind: 'dropped' } : check(wait, await herdr.status(wait.pane), now())
+        let outcome: any
+        if (orphan(wait)) {
+          outcome = { kind: 'dropped' }
+        } else {
+          let seen = await herdr.status(wait.pane)
+          if (disposed) break
+          if (seen?.error !== undefined && seen.gone !== true && seen.status === undefined) {
+            if (statusWarned.get(wait.id) !== seen.error) {
+              statusWarned.set(wait.id, seen.error)
+              warn('ds-bot-board: checking herdr pane %s for %s failed: %s', wait.pane, wait.botId, seen.error)
+            }
+          } else if (seen?.status !== undefined) {
+            statusWarned.delete(wait.id)
+            if (wait.armed !== true && typeof wait.seq === 'number' && matchesUntil(wait.until, seen.status) && typeof herdr.agentSeq === 'function') {
+              const seq = await herdr.agentSeq(wait.pane)
+              if (disposed) break
+              if (typeof seq === 'number') seen = { ...seen, seq }
+            }
+          }
+          outcome = check(wait, seen, now())
+        }
         if (disposed) break
         if (outcome === undefined) continue
         if (outcome.kind === undefined) {
@@ -225,6 +294,6 @@ export function createPaneWaits({ store, herdr, notes, now = Date.now, identity,
     readOnly: () => store.readOnly(),
     onError: error => warn('ds-bot-board: polling herdr waits failed: %s', error),
   })
-  const dispose = () => { disposed = true; stop() }
+  const dispose = () => { disposed = true; statusWarned.clear(); stop() }
   return Object.freeze({ tool, poll, dispose })
 }

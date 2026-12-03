@@ -1900,3 +1900,49 @@ test('a Board ask has one winning pick and delivers it in the original Board thr
   assert.deepEqual(h.cards()[0].notes.filter(note => note.answerTo === askId).map(note => [note.threadId, note.text]), [[rootId, 'Yes']])
   assert.deepEqual(h.team.cardEvents.filter(event => event.event === 'card.closed').map(entry => [entry.id, entry.picked]), [[askId, 'Yes']])
 })
+
+test('readPane reads live output when a reused pane id belongs to a different card, and notePanes accepts Bash/pwsh tools', async (t) => {
+  const reads = []
+  const herdr = {
+    read: async (pane) => { reads.push(pane); return { text: `live output of ${pane}`, status: 'working' } },
+    status: async () => ({ status: 'working', terminal: 'term-2' }),
+  }
+  const h = host(t, { herdr, now: () => 5000 })
+  await h.tool({ action: 'open', title: 'Old card', assignee: 'Writer', brief: 'First.' }, 'a')
+  await h.tool({ action: 'open', title: 'New card', assignee: 'Writer', brief: 'Second.' }, 'a')
+  const [oldCard, newCard] = h.cards()
+  const oldThread = `ct-${oldCard.id}`
+  const newThread = `ct-${newCard.id}`
+
+  h.emit('session/event', { id: oldThread }, { type: 'tool/call', data: { callId: 'b1', name: 'Bash', arguments: JSON.stringify({ command: 'cd /repo && herdr tab create --label old' }) } })
+  h.emit('session/event', { id: oldThread }, { type: 'tool/result', data: { message: { toolCallId: 'b1', isError: false, content: [{ type: 'text', text: JSON.stringify({ result: { type: 'tab_created', root_pane: { pane_id: 'w1:p2', terminal_id: 'term-1' } } }) }] } } })
+  await delay(10)
+  await h.handle.store.change(data => {
+    data.owned['w1:p2'].closed = { text: 'archived old output', at: 5000 }
+  })
+
+  await h.tool({ action: 'update', id: newCard.id, pane: 'w1:p2' }, newThread)
+  const oldView = await h.post('pane', { id: oldCard.id, pane: 'w1:p2' })
+  assert.equal(oldView.value.closed, true)
+  assert.equal(oldView.value.text, 'archived old output')
+
+  const newView = await h.post('pane', { id: newCard.id, pane: 'w1:p2' })
+  assert.equal(newView.value.closed, undefined)
+  assert.equal(newView.value.text, 'live output of w1:p2')
+  assert.deepEqual(reads, ['w1:p2'])
+
+  const calls = []
+  const cli = createHerdr({
+    binary: 'hd',
+    exec: async (_file, args) => {
+      calls.push(args)
+      if (args[0] === 'agent' && args[1] === 'get') {
+        return { ok: true, stdout: JSON.stringify({ result: { agent: { pane_id: 'w3B:p3', agent_status: 'idle', terminal_id: 'term-x', state_change_seq: 99 } } }), stderr: '' }
+      }
+      return { ok: true, stdout: JSON.stringify({ result: { pane: { agent_status: 'working', terminal_id: 'term-y' } } }), stderr: '' }
+    },
+  })
+  assert.deepEqual(await cli.status('review-spending'), { pane: 'w3B:p3', status: 'idle', terminal: 'term-x', seq: 99 })
+  assert.deepEqual(await cli.status('w1:p1T'), { status: 'working', terminal: 'term-y' })
+  assert.equal(await cli.agentSeq('w3B:p3'), 99)
+})

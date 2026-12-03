@@ -22,6 +22,7 @@ const DIGEST_CARDS = 15
 const ADOPT_MS = 60_000
 const MERGE_POLL_MS = 5 * 60 * 1000
 const FINISHED_STATUS = new Set(['review', 'done', 'cancelled'])
+const SHELL_TOOLS = new Set(['bash', 'pwsh'])
 const EXIT_NONZERO = /\r?\n\[Command finished with exit code [1-9]\d*\]$/
 const COLUMN_NAME = { todo: 'Todo', active: 'In progress', review: 'Review', blocked: 'Blocked' }
 const MAIN_BOARD_RULES = [
@@ -412,8 +413,12 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     if (card === undefined) return { error: 'No such card.', code: 'board/refused' }
     const entry = owned?.[pane]
     if (entry?.cardId !== id && !(card.panes ?? []).some(entry => entry.id === pane)) return { error: 'That pane is not on the card.', code: 'board/refused' }
-    if (entry?.closed !== undefined) return { value: { pane, ...entry.closed, closed: true } }
-    return { value: { pane, at: now(), ...await herdr.read(pane) } }
+    if (entry?.closed !== undefined && entry.cardId === id) return { value: { pane, ...entry.closed, closed: true } }
+    const liveRead = await herdr.read(pane)
+    if (liveRead?.gone === true && entry?.closed !== undefined && entry.cardId === undefined) {
+      return { value: { pane, ...entry.closed, closed: true } }
+    }
+    return { value: { pane, at: now(), ...liveRead } }
   }
   async function readCardFile(id, link) {
     const { cards } = store.read()
@@ -471,7 +476,7 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     }
     if (event?.type !== 'tool/call') return
     const command = commandOf(data?.arguments)
-    if (data?.name === 'bash' && typeof data.callId === 'string'
+    if (SHELL_TOOLS.has(String(data?.name ?? '').toLowerCase()) && typeof data.callId === 'string'
       && (paneCreation(command) !== undefined || closedPanes(command).length > 0)
       && identity.ownerOfSession(sessionId) !== undefined) {
       const calls = paneCalls.get(sessionId) ?? new Map()
@@ -495,17 +500,18 @@ export function install(ctx, config: any, { identity, roster, notes, bridge, too
     return respond(result)
   }
 
-  const waits = createPaneWaits({
-    store, herdr, notes, now, identity, roster, warn,
-    every: (ms, job, options) => {
-      const interval = config.waitPollMs ?? ms
-      return interval > 0 ? every(interval, job, options) : () => {}
-    },
-  })
   const teardown = createPaneTeardown({
     store, herdr, now, warn, roster,
     every: (ms, job, options) => {
       const interval = config.teardownPollMs ?? ms
+      return interval > 0 ? every(interval, job, options) : () => {}
+    },
+  })
+  const waits = createPaneWaits({
+    store, herdr, notes, now, identity, roster, warn,
+    isClosing: pane => teardown.isClosing(pane),
+    every: (ms, job, options) => {
+      const interval = config.waitPollMs ?? ms
       return interval > 0 ? every(interval, job, options) : () => {}
     },
   })

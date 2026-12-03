@@ -26,6 +26,8 @@ test('creation output accepts a successful bash exit trailer and rejects unrelat
   const output = JSON.stringify({ result: { type: 'tab_created', root_pane: { pane_id: pane, terminal_id: terminal } } })
   const create = 'herdr tab create --label "Build tests"'
   assert.deepEqual(createdPane(create, `${output}\n[Command finished with exit code 0]`), { pane, terminal })
+  assert.deepEqual(createdPane(`cd /repo && ${create}`, output), { pane, terminal })
+  assert.deepEqual(createdPane(`cd "/my repo" && H=~/.local/bin/herdr; $H tab create --label "Build tests"`, output), { pane, terminal })
   assert.equal(createdPane(create, `${output}\n[Command finished with exit code 1]`), undefined)
   assert.equal(createdPane('herdr workspace create', output), undefined)
   assert.equal(createdPane('printf "herdr tab create"', output), undefined)
@@ -151,4 +153,49 @@ test('a card in Review without completedBy (e.g. board ask) keeps its pane until
   await store.change(data => { data.cards.c_ask.completedBy = owner })
   assert.deepEqual(await teardown.poll(), [pane])
   assert.equal(closed, 1)
+})
+
+test('teardown runs herdr commands outside the store lock and blocks wait_pane only for the closing pane', async (t) => {
+  const store = board(t)
+  await store.change(data => {
+    data.owned = { [pane]: { pane, terminal, botId: owner, sessionId: 'chat', at: 100, released: true } }
+  })
+  const closeStarted = Promise.withResolvers()
+  const finishClose = Promise.withResolvers()
+  const teardown = createPaneTeardown({
+    store, roster, every, now: () => 400,
+    herdr: {
+      processes: async () => ({ foreground: [{ name: 'zsh', argv: ['-zsh'] }] }),
+      info: async () => ({ status: 'idle', agent: 'codex', terminal, focused: false }),
+      read: async () => ({ text: 'Done.' }),
+      close: async () => {
+        closeStarted.resolve()
+        await finishClose.promise
+        return { ok: true }
+      },
+    },
+  })
+  t.after(teardown.dispose)
+  const waits = createPaneWaits({
+    store, roster, every,
+    herdr: { status: async () => ({ status: 'idle', terminal }) },
+    identity: { ownerOfSession: botId => ({ botId }) },
+    isClosing: target => teardown.isClosing(target),
+  })
+  t.after(waits.dispose)
+
+  const pass = teardown.poll()
+  await closeStarted.promise
+  assert.equal(teardown.isClosing(pane), true)
+  const concurrentWrite = await store.change(data => {
+    data.cards.c_other = { id: 'c_other', status: 'active' }
+    return {}
+  })
+  assert.equal(concurrentWrite.error, undefined)
+  assert.equal(await waits.tool.execute({ pane }, { agent: { id: owner } }), `herdr has no pane ${pane}.`)
+
+  finishClose.resolve()
+  assert.deepEqual(await pass, [pane])
+  assert.equal(teardown.isClosing(pane), false)
+  assert.equal(store.read().owned[pane].closed.text, 'Done.')
 })

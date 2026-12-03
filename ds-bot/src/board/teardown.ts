@@ -55,13 +55,18 @@ function saveClosed(owned: Record<string, OwnedPane>, entry: OwnedPane, at: numb
 export function createPaneTeardown({ store, herdr, now = Date.now, warn = console.warn, every = schedule, roster }: any) {
   let disposed = false
   let polling = false
+  const closing = new Set<string>()
   const warned = new Map<string, { terminal?: string; error: string }>()
+
+  function sameOwned(entry: OwnedPane | undefined, owned: OwnedPane): entry is OwnedPane {
+    return entry !== undefined && entry.closed === undefined && entry.botId === owned.botId
+      && entry.cardId === owned.cardId && entry.sessionId === owned.sessionId && entry.at === owned.at
+      && entry.terminal === owned.terminal
+  }
 
   function current(data, owned: OwnedPane): OwnedPane | undefined {
     const entry = data.owned?.[owned.pane]
-    if (disposed || !eligible(data, entry) || entry.botId !== owned.botId
-      || entry.cardId !== owned.cardId || entry.sessionId !== owned.sessionId || entry.at !== owned.at
-      || entry.terminal !== owned.terminal) return undefined
+    if (disposed || !eligible(data, entry) || !sameOwned(entry, owned)) return undefined
     return entry
   }
 
@@ -87,7 +92,7 @@ export function createPaneTeardown({ store, herdr, now = Date.now, warn = consol
 
     const read = await herdr.read(pane)
     if (read.gone === true) return markGone(owned)
-    if (read.error !== undefined || typeof read.text !== 'string') return false
+    if (disposed || read.error !== undefined || typeof read.text !== 'string') return false
     const { status, agent, session } = info
     const saved = await store.change(data => {
       const entry = current(data, owned)
@@ -96,29 +101,35 @@ export function createPaneTeardown({ store, herdr, now = Date.now, warn = consol
     })
     if (saved.error !== undefined) return false
 
-    const result = await store.change(async data => {
-      const entry = current(data, owned)
-      if (entry === undefined) return skipped
-      // Keep wait and card changes queued from this check until herdr answers.
-      const foreground = await herdr.processes(pane)
-      if (disposed) return skipped
-      const latest = await herdr.info(pane)
-      if (disposed) return skipped
-      if (latest.gone === true || foreground.gone === true) {
-        saveClosed(data.owned, entry, now())
-        return
+    const foreground = await herdr.processes(pane)
+    if (disposed) return false
+    if (foreground.gone === true) return markGone(owned)
+    const latest = await herdr.info(pane)
+    if (disposed) return false
+    if (latest.gone === true) return markGone(owned)
+    if (!safeToClose(owned, latest, foreground) || latest.agent !== agent || latest.session !== session) return false
+    if (current(store.read(), owned) === undefined) return false
+
+    closing.add(pane)
+    let closed
+    try {
+      closed = await Promise.resolve().then(() => herdr.close(pane)).catch(error => ({ error: error?.message ?? String(error) }))
+    } finally {
+      closing.delete(pane)
+    }
+    if (disposed) return false
+    if (closed.ok !== true && closed.gone !== true) {
+      const error = closed.error ?? 'herdr could not close the pane.'
+      const previous = warned.get(pane)
+      if (previous?.terminal !== owned.terminal || previous?.error !== error) {
+        warned.set(pane, { terminal: owned.terminal, error })
+        warn('ds-bot-board: closing herdr pane %s failed: %s', pane, error)
       }
-      if (!safeToClose(entry, latest, foreground) || latest.agent !== agent || latest.session !== session) return skipped
-      const closed = await Promise.resolve().then(() => herdr.close(pane)).catch(error => ({ error: error?.message ?? String(error) }))
-      if (closed.ok !== true && closed.gone !== true) {
-        const error = closed.error ?? 'herdr could not close the pane.'
-        const previous = warned.get(pane)
-        if (previous?.terminal !== entry.terminal || previous?.error !== error) {
-          warned.set(pane, { terminal: entry.terminal, error })
-          warn('ds-bot-board: closing herdr pane %s failed: %s', pane, error)
-        }
-        return { error }
-      }
+      return false
+    }
+    const result = await store.change(data => {
+      const entry = data.owned?.[owned.pane]
+      if (disposed || !sameOwned(entry, owned)) return skipped
       saveClosed(data.owned, entry, now())
     })
     return result.error === undefined
@@ -154,6 +165,7 @@ export function createPaneTeardown({ store, herdr, now = Date.now, warn = consol
   })
   return Object.freeze({
     poll,
-    dispose() { disposed = true; stop() },
+    isClosing: (pane: string) => closing.has(pane),
+    dispose() { disposed = true; closing.clear(); stop() },
   })
 }
